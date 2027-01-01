@@ -1014,6 +1014,20 @@ body{
 
       </form>
 
+      <form
+        method="post"
+        action="{{ url_for('driver_reject', order_id=o.id) }}"
+      >
+
+        <button
+          class="ec-main-btn ec-light-btn"
+          type="submit"
+        >
+          ✕ Ablehnen
+        </button>
+
+      </form>
+
     </article>
 
     {% else %}

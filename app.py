@@ -1,3 +1,5 @@
+import csv
+import io
 import os
 import secrets
 import sqlite3
@@ -18,6 +20,7 @@ from flask import (
     redirect,
     url_for,
     session,
+    flash,
     jsonify,
     send_file,
     abort
@@ -131,7 +134,197 @@ NEXT_STATUS = {
     "ARRIVED": "COMPLETED"
 }
 
+
+# =========================================================
+# OFFER TIMEOUT
+# =========================================================
+
 OFFER_TIMEOUT_MINUTES = 3
+
+
+def _utc_now():
+    return datetime.utcnow()
+
+
+def _utc_now_iso():
+    return _utc_now().isoformat()
+
+
+def _parse_datetime(value):
+    if not value:
+        return None
+
+    try:
+        return datetime.fromisoformat(
+            str(value).replace("Z", "")
+        )
+    except Exception:
+        return None
+
+
+def _rejected_driver_ids(c, order_id):
+    """Drivers who declined this order; they are not offered it again automatically."""
+    return {
+        r["driver_id"]
+        for r in c.execute(
+            "SELECT driver_id FROM order_rejections WHERE order_id=?",
+            (order_id,)
+        ).fetchall()
+    }
+
+
+def _expire_stale_offers(c):
+    """
+    Expires driver offers after 3 minutes.
+
+    If another suitable available driver exists, the order is
+    immediately offered to that driver. Otherwise the order is
+    returned to NEW so it can be dispatched again.
+    """
+
+    now = _utc_now()
+    cutoff = now - timedelta(minutes=OFFER_TIMEOUT_MINUTES)
+
+    stale = c.execute(
+        """
+        SELECT *
+        FROM orders
+        WHERE status='OFFERED'
+        AND offer_started_at IS NOT NULL
+        """
+    ).fetchall()
+
+    for order in stale:
+        started = _parse_datetime(order["offer_started_at"])
+
+        if not started or started > cutoff:
+            continue
+
+        previous_driver_id = order["driver_id"]
+
+        candidates = c.execute(
+            """
+            SELECT *
+            FROM drivers
+            WHERE available=1
+            ORDER BY name
+            """
+        ).fetchall()
+
+        rejected = _rejected_driver_ids(c, order["id"])
+
+        candidates = [
+            d for d in candidates
+            if d["id"] != previous_driver_id
+            and d["id"] not in rejected
+            and capability_ok(
+                d["capability"],
+                order["transport_type"]
+            )
+        ]
+
+        if candidates:
+            d = min(
+                candidates,
+                key=lambda x: distance_km(
+                    x["lat"],
+                    x["lng"],
+                    50.1109,
+                    8.6821
+                )
+            )
+
+            round_no = int(order["offer_round"] or 0) + 1
+            new_time = _utc_now_iso()
+
+            c.execute(
+                """
+                UPDATE orders
+                SET
+                    status='OFFERED',
+                    driver_id=?,
+                    offer_started_at=?,
+                    offer_round=?
+                WHERE id=?
+                AND status='OFFERED'
+                """,
+                (
+                    d["id"],
+                    new_time,
+                    round_no,
+                    order["id"]
+                )
+            )
+
+            c.execute(
+                """
+                UPDATE drivers
+                SET last_offer_at=?
+                WHERE id=?
+                """,
+                (
+                    new_time,
+                    d["id"]
+                )
+            )
+
+            c.execute(
+                """
+                INSERT INTO events(
+                    order_id,
+                    status,
+                    note,
+                    created_at
+                )
+                VALUES(?,?,?,?)
+                """,
+                (
+                    order["id"],
+                    "OFFERED",
+                    (
+                        "3-Minuten-Angebot abgelaufen. "
+                        f"Neues Angebot an {d['name']}."
+                    ),
+                    new_time
+                )
+            )
+
+        else:
+            c.execute(
+                """
+                UPDATE orders
+                SET
+                    status='NEW',
+                    driver_id=NULL,
+                    offer_started_at=NULL
+                WHERE id=?
+                AND status='OFFERED'
+                """,
+                (
+                    order["id"],
+                )
+            )
+
+            c.execute(
+                """
+                INSERT INTO events(
+                    order_id,
+                    status,
+                    note,
+                    created_at
+                )
+                VALUES(?,?,?,?)
+                """,
+                (
+                    order["id"],
+                    "OFFER_EXPIRED",
+                    (
+                        "3-Minuten-Angebot abgelaufen. "
+                        "Kein weiterer passender Fahrer verfügbar."
+                    ),
+                    _utc_now_iso()
+                )
+            )
 
 
 # =========================================================
@@ -450,9 +643,7 @@ def init_db():
       distance_km REAL DEFAULT 12.4,
       copay_cents INTEGER DEFAULT 0,
       family_email TEXT,
-      family_tracking_sent_at TEXT,
-      offer_started_at TEXT,
-      offer_round INTEGER DEFAULT 0
+      family_tracking_sent_at TEXT
     );
 
     CREATE TABLE IF NOT EXISTS shift_logs(
@@ -472,6 +663,13 @@ def init_db():
       created_at TEXT,
       lat REAL,
       lng REAL
+    );
+
+    CREATE TABLE IF NOT EXISTS order_rejections(
+      id INTEGER PRIMARY KEY,
+      order_id INTEGER NOT NULL,
+      driver_id INTEGER NOT NULL,
+      created_at TEXT
     );
 
     CREATE TABLE IF NOT EXISTS invoices(
@@ -601,10 +799,12 @@ def init_db():
             "family_tracking_sent_at",
             "TEXT"
         ),
+
         (
             "offer_started_at",
             "TEXT"
         ),
+
         (
             "offer_round",
             "INTEGER DEFAULT 0"
@@ -2273,7 +2473,6 @@ def logout():
 def dashboard():
 
     c = db()
-    _expire_stale_offers(c)
 
     stats = {}
     for status in STATUS:
@@ -2678,10 +2877,24 @@ def order_detail(
 def offer_order(
     order_id
 ):
+
+    # Use the same dispatch logic as the API, so that the offer is always
+    # assigned to a concrete driver. Setting only status='OFFERED' left
+    # driver_id empty and the order never appeared in the driver view.
     result, code = _dispatch_order(order_id)
+
+    if code == 404:
+        abort(404)
+
     if code != 200:
-        return jsonify(result), code
-    return redirect(url_for("order_detail", order_id=order_id))
+        flash(result.get("error", "Auftrag konnte nicht angeboten werden."))
+
+    return redirect(
+        url_for(
+            "order_detail",
+            order_id=order_id
+        )
+    )
 
 
 # =========================================================
@@ -2718,26 +2931,144 @@ def dispatch(order_id):
 
 def _dispatch_order(order_id, requested_driver_id=None):
     c = db()
+
+    # First release offers that have already expired.
     _expire_stale_offers(c)
-    order = c.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+
+    order = c.execute(
+        "SELECT * FROM orders WHERE id=?",
+        (order_id,)
+    ).fetchone()
+
     if not order:
-        c.close(); return {"error": "Auftrag nicht gefunden."}, 404
-    if order["status"] not in ("NEW", "OFFERED"):
-        c.close(); return {"error": "Auftrag ist nicht mehr disponierbar."}, 409
+        c.close()
+        return {"error": "Auftrag nicht gefunden."}, 404
+
+    # PROBLEM: the dispatcher can hand the order to another driver.
+    if order["status"] not in ("NEW", "OFFERED", "PROBLEM"):
+        c.close()
+        return {
+            "error": "Auftrag ist nicht mehr disponierbar."
+        }, 409
+
     if requested_driver_id:
-        drivers = c.execute("SELECT * FROM drivers WHERE id=? AND available=1", (requested_driver_id,)).fetchall()
+        drivers = c.execute(
+            """
+            SELECT *
+            FROM drivers
+            WHERE id=?
+            AND available=1
+            """,
+            (requested_driver_id,)
+        ).fetchall()
     else:
-        drivers = c.execute("SELECT * FROM drivers WHERE available=1 ORDER BY name").fetchall()
-    candidates = [d for d in drivers if capability_ok(d["capability"], order["transport_type"])]
+        drivers = c.execute(
+            """
+            SELECT *
+            FROM drivers
+            WHERE available=1
+            ORDER BY name
+            """
+        ).fetchall()
+
+    # A manual assignment may override an earlier rejection.
+    rejected = (
+        set()
+        if requested_driver_id
+        else _rejected_driver_ids(c, order_id)
+    )
+
+    candidates = [
+        d for d in drivers
+        if d["id"] not in rejected
+        and capability_ok(
+            d["capability"],
+            order["transport_type"]
+        )
+    ]
+
     if not candidates:
-        c.close(); return {"error": "Kein passender Fahrer verfügbar."}, 409
-    d = candidates[0] if requested_driver_id else min(candidates, key=lambda x: distance_km(x["lat"], x["lng"], 50.1109, 8.6821))
-    now = _utc_now_iso(); round_no = int(order["offer_round"] or 0) + 1
-    c.execute("UPDATE orders SET status=\'OFFERED\', driver_id=?, offer_started_at=?, offer_round=? WHERE id=?", (d["id"], now, round_no, order_id))
-    c.execute("UPDATE drivers SET last_offer_at=? WHERE id=?", (now, d["id"]))
-    c.execute("INSERT INTO events(order_id,status,note,created_at) VALUES(?,?,?,?)", (order_id, "OFFERED", f"3-Minuten-Angebot an {d['name']} (Runde {round_no})", now))
-    c.commit(); c.close()
-    return {"ok": True, "driver": d["name"], "offer_round": round_no, "offer_timeout_minutes": OFFER_TIMEOUT_MINUTES}, 200
+        c.close()
+        return {
+            "error": "Kein passender Fahrer verfügbar."
+        }, 409
+
+    if requested_driver_id:
+        d = candidates[0]
+    else:
+        d = min(
+            candidates,
+            key=lambda x: distance_km(
+                x["lat"],
+                x["lng"],
+                50.1109,
+                8.6821
+            )
+        )
+
+    now = _utc_now_iso()
+    round_no = int(order["offer_round"] or 0) + 1
+
+    c.execute(
+        """
+        UPDATE orders
+        SET
+            status='OFFERED',
+            driver_id=?,
+            offer_started_at=?,
+            offer_round=?
+        WHERE id=?
+        """,
+        (
+            d["id"],
+            now,
+            round_no,
+            order_id
+        )
+    )
+
+    c.execute(
+        """
+        UPDATE drivers
+        SET last_offer_at=?
+        WHERE id=?
+        """,
+        (
+            now,
+            d["id"]
+        )
+    )
+
+    c.execute(
+        """
+        INSERT INTO events(
+            order_id,
+            status,
+            note,
+            created_at
+        )
+        VALUES(?,?,?,?)
+        """,
+        (
+            order_id,
+            "OFFERED",
+            (
+                f"3-Minuten-Angebot an {d['name']} "
+                f"(Runde {round_no})"
+            ),
+            now
+        )
+    )
+
+    c.commit()
+    c.close()
+
+    return {
+        "ok": True,
+        "driver": d["name"],
+        "offer_round": round_no,
+        "offer_timeout_minutes": OFFER_TIMEOUT_MINUTES
+    }, 200
 
 
 @app.post("/api/dispatch/<int:order_id>")
@@ -2764,19 +3095,107 @@ def api_dispatch(order_id):
     "driver"
 ])
 def driver():
+
     c = db()
-    d = c.execute("SELECT * FROM drivers WHERE user_id=?", (session["user_id"],)).fetchone()
+
+
+    d = c.execute(
+        """
+        SELECT *
+        FROM drivers
+        WHERE user_id=?
+        """,
+        (
+            session[
+                "user_id"
+            ],
+        )
+    ).fetchone()
+
+
     if not d:
-        c.close(); abort(403)
+
+        c.close()
+
+        abort(403)
+
+
     _expire_stale_offers(c)
-    orders = c.execute("SELECT * FROM orders WHERE status IN('OFFERED','ACCEPTED','TO_PICKUP','PICKED_UP','TO_DESTINATION','ARRIVED') AND driver_id=? ORDER BY CASE WHEN status='OFFERED' THEN 0 ELSE 1 END, id DESC", (d["id"],)).fetchall()
-    offers = [o for o in orders if o["status"] == "OFFERED"]
-    active_orders = [o for o in orders if o["status"] != "OFFERED"]
-    active = active_orders[0] if active_orders else None
-    today_count = c.execute("SELECT COUNT(*) AS n FROM orders WHERE driver_id=? AND date=?", (d["id"], datetime.now().strftime("%Y-%m-%d"))).fetchone()["n"]
-    next_status = NEXT_STATUS.get(active["status"]) if active else None
+    c.commit()
+
+    # Only the driver to whom an offer was actually assigned
+    # may see and accept that offer.
+    orders = c.execute(
+        """
+        SELECT *
+        FROM orders
+        WHERE status IN(
+            'OFFERED',
+            'ACCEPTED',
+            'TO_PICKUP',
+            'PICKED_UP',
+            'TO_DESTINATION',
+            'ARRIVED'
+        )
+        AND driver_id=?
+        ORDER BY
+            CASE
+                WHEN status='OFFERED'
+                THEN 0
+                ELSE 1
+            END,
+            id DESC
+        """,
+        (
+            d["id"],
+        )
+    ).fetchall()
+
+    offers = [
+        o for o in orders
+        if o["status"] == "OFFERED"
+    ]
+
+    # driver.html expects ONE active order and ONE next status.
+    active = next(
+        (
+            o for o in orders
+            if o["status"] != "OFFERED"
+        ),
+        None
+    )
+
+    next_status = (
+        NEXT_STATUS.get(active["status"])
+        if active
+        else None
+    )
+
+    today_count = c.execute(
+        """
+        SELECT COUNT(*) AS n
+        FROM orders
+        WHERE driver_id=?
+        AND date=?
+        """,
+        (
+            d["id"],
+            datetime.now().strftime("%Y-%m-%d")
+        )
+    ).fetchone()["n"]
+
     c.close()
-    return render_template("driver.html", driver=d, orders=orders, offers=offers, active=active, today_count=today_count, next_status=next_status, offer_timeout_minutes=OFFER_TIMEOUT_MINUTES)
+
+    return render_template(
+        "driver.html",
+        driver=d,
+        orders=orders,
+        offers=offers,
+        active=active,
+        today_count=today_count,
+        next_status=next_status,
+        offer_timeout_minutes=OFFER_TIMEOUT_MINUTES
+    )
 
 
 # =========================================================
@@ -3001,8 +3420,15 @@ def driver_status(
 
         abort(403)
 
-    expected_status = NEXT_STATUS.get(order["status"])
-    if expected_status is None or new_status != expected_status:
+
+    expected_status = NEXT_STATUS.get(
+        order["status"]
+    )
+
+    if (
+        expected_status is None
+        or new_status != expected_status
+    ):
         c.close()
         abort(400)
 
@@ -3425,11 +3851,40 @@ def driver_problem(order_id):
     "dispatcher"
 ])
 def alerts():
+
     c = db()
+
     _expire_stale_offers(c)
-    rows = c.execute("SELECT o.id,o.order_no,o.status,o.pickup,o.destination,o.transport_type FROM orders o WHERE o.status IN('PROBLEM','NEW') ORDER BY o.id DESC").fetchall()
+    c.commit()
+
+    rows = c.execute(
+        """
+        SELECT
+            o.id,
+            o.order_no,
+            o.status,
+            o.pickup,
+            o.destination,
+            o.transport_type
+        FROM orders o
+        WHERE o.status IN(
+            'PROBLEM',
+            'NEW'
+        )
+        ORDER BY o.id DESC
+        """
+    ).fetchall()
+
+
     c.close()
-    return jsonify(alerts=[dict(r) for r in rows])
+
+
+    return jsonify(
+        alerts=[
+            dict(r)
+            for r in rows
+        ]
+    )
 
 
 # =========================================================
@@ -3843,6 +4298,15 @@ def invoice(order_id):
         c.close()
 
 
+    # ---------------------------------------------------------
+    # INVOICE FILE RECOVERY
+    # ---------------------------------------------------------
+    # Render uses an ephemeral filesystem. After a restart/redeploy,
+    # the database record can still contain the old PDF path while
+    # the physical PDF file is gone. In that case regenerate it
+    # automatically instead of returning HTTP 500.
+    # ---------------------------------------------------------
+
     c = db()
 
 
@@ -3863,9 +4327,95 @@ def invoice(order_id):
     c.close()
 
 
-    if not inv:
+    pdf_missing = (
+        not inv
+        or not inv["pdf_path"]
+        or not os.path.isfile(inv["pdf_path"])
+    )
 
-        abort(404)
+
+    if pdf_missing:
+
+        # Reload the current order before rebuilding the PDF.
+        c = db()
+
+        current_order = c.execute(
+            """
+            SELECT *
+            FROM orders
+            WHERE id=?
+            """,
+            (
+                order_id,
+            )
+        ).fetchone()
+
+        c.close()
+
+
+        if not current_order:
+
+            abort(404)
+
+
+        try:
+
+            make_invoice(
+                current_order
+            )
+
+        except Exception as exc:
+
+            app.logger.exception(
+                "Invoice regeneration failed for order %s",
+                order_id
+            )
+
+            return (
+                jsonify(
+                    error=(
+                        "Rechnung konnte nicht erstellt werden: "
+                        f"{exc}"
+                    )
+                ),
+                500
+            )
+
+
+        # Read the newly generated invoice record.
+        c = db()
+
+        inv = c.execute(
+            """
+            SELECT *
+            FROM invoices
+            WHERE order_id=?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (
+                order_id,
+            )
+        ).fetchone()
+
+        c.close()
+
+
+    if (
+        not inv
+        or not inv["pdf_path"]
+        or not os.path.isfile(inv["pdf_path"])
+    ):
+
+        return (
+            jsonify(
+                error=(
+                    "Die Rechnungs-PDF konnte nicht "
+                    "bereitgestellt werden."
+                )
+            ),
+            500
+        )
 
 
     return send_file(
@@ -3874,6 +4424,283 @@ def invoice(order_id):
         download_name=(
             f"{inv['invoice_no']}.pdf"
         )
+    )
+
+
+# =========================================================
+# DRIVER REJECT
+# =========================================================
+
+@app.post("/driver/reject/<int:order_id>")
+@login_required(["driver"])
+def driver_reject(order_id):
+
+    c = db()
+
+    d = c.execute(
+        "SELECT * FROM drivers WHERE user_id=?",
+        (session["user_id"],)
+    ).fetchone()
+
+    o = c.execute(
+        "SELECT * FROM orders WHERE id=?",
+        (order_id,)
+    ).fetchone()
+
+    if (
+        not d
+        or not o
+        or o["status"] != "OFFERED"
+        or o["driver_id"] != d["id"]
+    ):
+        c.close()
+        abort(403)
+
+    now = _utc_now_iso()
+
+    c.execute(
+        "INSERT INTO order_rejections(order_id,driver_id,created_at) VALUES(?,?,?)",
+        (order_id, d["id"], now)
+    )
+
+    c.execute(
+        "UPDATE orders SET status='NEW', driver_id=NULL, offer_started_at=NULL WHERE id=?",
+        (order_id,)
+    )
+
+    c.execute(
+        "INSERT INTO events(order_id,status,note,created_at) VALUES(?,?,?,?)",
+        (order_id, "REJECTED", f"Abgelehnt von {d['name']}", now)
+    )
+
+    c.commit()
+    c.close()
+
+    # Offer it to the next suitable driver. If there is none, the order
+    # stays NEW and shows up in the Alarm Center for the dispatcher.
+    _dispatch_order(order_id)
+
+    return redirect(url_for("driver"))
+
+
+# =========================================================
+# USER MANAGEMENT (ADMIN)
+# =========================================================
+
+USER_ROLES = {
+    "hospital": "Krankenhaus / Station",
+    "dispatcher": "Dispatcher",
+    "driver": "Fahrer",
+    "admin": "Admin",
+}
+
+CAPABILITIES = ("sitzend", "rollstuhl", "liege")
+
+
+@app.route("/users", methods=["GET", "POST"])
+@login_required(["admin"])
+def users():
+
+    c = db()
+
+    if request.method == "POST":
+
+        name = request.form.get("name", "").strip()
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        role = request.form.get("role", "")
+        capability = request.form.get("capability", "")
+        phone = request.form.get("phone", "").strip()
+
+        error = None
+
+        if not name or not username:
+            error = "Name und Benutzername sind Pflichtfelder."
+        elif role not in USER_ROLES:
+            error = "Ungültige Rolle."
+        elif len(password) < 8:
+            error = "Das Passwort muss mindestens 8 Zeichen haben."
+        elif role == "driver" and capability not in CAPABILITIES:
+            error = "Bitte die Transportart des Fahrers wählen."
+        elif c.execute(
+            "SELECT id FROM users WHERE username=?",
+            (username,)
+        ).fetchone():
+            error = "Dieser Benutzername existiert bereits."
+
+        if error:
+            flash(error)
+        else:
+            c.execute(
+                "INSERT INTO users(username,password_hash,role,name,active) VALUES(?,?,?,?,1)",
+                (username, generate_password_hash(password), role, name)
+            )
+
+            if role == "driver":
+                uid = c.execute(
+                    "SELECT id FROM users WHERE username=?",
+                    (username,)
+                ).fetchone()["id"]
+
+                c.execute(
+                    """
+                    INSERT INTO drivers(
+                        user_id,name,phone,capability,available,lat,lng,last_seen
+                    )
+                    VALUES(?,?,?,?,0,?,?,?)
+                    """,
+                    (uid, name, phone, capability, 50.1109, 8.6821, _utc_now_iso())
+                )
+
+            c.commit()
+            flash(f"Benutzer {username} wurde angelegt.")
+
+        c.close()
+        return redirect(url_for("users"))
+
+    rows = c.execute(
+        """
+        SELECT u.id, u.username, u.name, u.role, u.active, d.capability
+        FROM users u
+        LEFT JOIN drivers d ON d.user_id=u.id
+        ORDER BY u.role, u.name
+        """
+    ).fetchall()
+
+    c.close()
+
+    return render_template(
+        "users.html",
+        users=rows,
+        roles=USER_ROLES,
+        capabilities=CAPABILITIES
+    )
+
+
+@app.post("/users/<int:user_id>/toggle")
+@login_required(["admin"])
+def user_toggle(user_id):
+
+    if user_id == session["user_id"]:
+        flash("Das eigene Konto kann nicht deaktiviert werden.")
+        return redirect(url_for("users"))
+
+    c = db()
+
+    u = c.execute(
+        "SELECT * FROM users WHERE id=?",
+        (user_id,)
+    ).fetchone()
+
+    if not u:
+        c.close()
+        abort(404)
+
+    active = 0 if u["active"] else 1
+
+    c.execute("UPDATE users SET active=? WHERE id=?", (active, user_id))
+
+    if not active:
+        # A deactivated driver must not receive offers any more.
+        c.execute(
+            "UPDATE drivers SET available=0, shift_active=0 WHERE user_id=?",
+            (user_id,)
+        )
+
+    c.commit()
+    c.close()
+
+    flash(f"{u['username']} ist jetzt {'aktiv' if active else 'deaktiviert'}.")
+
+    return redirect(url_for("users"))
+
+
+# =========================================================
+# CSV EXPORTS
+# =========================================================
+
+def _csv_cell(value):
+    """Text starting with = + - @ would run as a formula in Excel."""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+def _csv_response(filename, header, rows):
+    out = io.StringIO()
+    out.write("\ufeff")
+    w = csv.writer(out, delimiter=";")
+    w.writerow(header)
+    for row in rows:
+        w.writerow([_csv_cell(v) for v in row])
+    return app.response_class(
+        out.getvalue(),
+        mimetype="text/csv",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        }
+    )
+
+
+def _euro(cents):
+    return f"{(cents or 0) / 100:.2f}".replace(".", ",")
+
+
+@app.get("/reports/invoices.csv")
+@login_required(["admin", "dispatcher"])
+def invoices_csv():
+    c = db()
+    rows = c.execute(
+        """
+        SELECT i.invoice_no, i.created_at, i.payer, i.amount_cents,
+               o.order_no, o.date, o.pickup, o.destination,
+               o.transport_type, o.distance_km
+        FROM invoices i
+        JOIN orders o ON o.id=i.order_id
+        ORDER BY i.id DESC
+        """
+    ).fetchall()
+    c.close()
+    return _csv_response(
+        "ENTLASS-CONNECT-Rechnungen.csv",
+        ["Rechnung", "Erstellt", "Kostenträger", "Betrag EUR", "Auftrag",
+         "Datum", "Abholung", "Ziel", "Transportart", "Kilometer"],
+        [
+            [r["invoice_no"], (r["created_at"] or "")[:10], r["payer"],
+             _euro(r["amount_cents"]), r["order_no"], r["date"], r["pickup"],
+             r["destination"], r["transport_type"],
+             str(r["distance_km"] or 0).replace(".", ",")]
+            for r in rows
+        ]
+    )
+
+
+@app.get("/reports/trips.csv")
+@login_required(["admin", "dispatcher"])
+def trips_csv():
+    driver_id = request.args.get("driver_id", type=int)
+    c = db()
+    sql = """
+        SELECT o.*, d.name driver_name
+        FROM orders o
+        JOIN drivers d ON d.id=o.driver_id
+    """
+    params = ()
+    if driver_id:
+        sql += " WHERE o.driver_id=?"
+        params = (driver_id,)
+    rows = c.execute(sql + " ORDER BY o.id DESC", params).fetchall()
+    c.close()
+    return _csv_response(
+        "ENTLASS-CONNECT-Fahrten.csv",
+        ["Fahrer", "Auftrag", "Datum", "Uhrzeit", "Abholung", "Ziel",
+         "Transportart", "Kilometer", "Status"],
+        [
+            [r["driver_name"], r["order_no"], r["date"], r["pickup_time"],
+             r["pickup"], r["destination"], r["transport_type"],
+             str(r["distance_km"] or 0).replace(".", ","), r["status"]]
+            for r in rows
+        ]
     )
 
 

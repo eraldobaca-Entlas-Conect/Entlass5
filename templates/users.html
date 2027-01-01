@@ -1,0 +1,18 @@
+{% extends "base.html" %}{% block content %}
+<main class="page">
+<div class="titlebar"><div><span class="eyebrow">ENTLASS-CONNECT</span><h1>Benutzer</h1><p>Konten für Stationen, Dispatcher und Fahrer anlegen oder deaktivieren.</p></div></div>
+{% for m in get_flashed_messages() %}<section class="card" role="alert"><b>{{ m }}</b></section>{% endfor %}
+<section class="card"><div class="sectionhead"><h2>Neuer Benutzer</h2></div>
+<form method="post">
+<div class="quickgrid">
+<label>Name<input name="name" required></label>
+<label>Benutzername<input name="username" autocapitalize="none" autocomplete="off" required></label>
+<label>Passwort (mind. 8 Zeichen)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
+<label>Rolle<select name="role">{% for k,v in roles.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select></label>
+<label>Transportart (nur Fahrer)<select name="capability"><option value="">—</option>{% for x in capabilities %}<option value="{{x}}">{{x|capitalize}}</option>{% endfor %}</select></label>
+<label>Telefon (nur Fahrer)<input name="phone" type="tel"></label>
+</div>
+<button class="button" type="submit">Benutzer anlegen</button>
+</form></section>
+<section class="card" style="margin-top:20px"><div class="sectionhead"><h2>Alle Benutzer</h2><span class="tag">{{ users|length }}</span></div><div class="tablewrap"><table><tr><th>Name</th><th>Rolle</th><th>Status</th><th></th></tr>{% for u in users %}<tr><td><b>{{u.name}}</b><small>{{u.username}}</small></td><td>{{roles.get(u.role,u.role)}}{% if u.capability %}<small>{{u.capability|capitalize}}</small>{% endif %}</td><td>{{ 'Aktiv' if u.active else 'Deaktiviert' }}</td><td><form method="post" action="{{url_for('user_toggle',user_id=u.id)}}"><button class="button secondary" type="submit">{{ 'Deaktivieren' if u.active else 'Aktivieren' }}</button></form></td></tr>{% endfor %}</table></div></section>
+</main>{% endblock %}

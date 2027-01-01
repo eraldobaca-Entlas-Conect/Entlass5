@@ -26,6 +26,8 @@
     </div>
   </section>
 
+  {% for m in get_flashed_messages() %}<section class="card" role="alert"><b>{{ m }}</b></section>{% endfor %}
+
   {% if session_role in ['admin','dispatcher','hospital'] and order.status in ['NEW','OFFERED'] %}
   <section class="card">
     <div class="sectionhead"><h2>Disposition</h2><span class="tag">Fahrer zuweisen</span></div>

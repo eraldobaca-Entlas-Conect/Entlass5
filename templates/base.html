@@ -320,6 +320,13 @@
       </a>
 
 
+      {% if session_role=='admin' %}
+      <a href="{{url_for('users')}}">
+        <span class="ico">☺</span>
+        Benutzer
+      </a>
+      {% endif %}
+
       <a href="{{url_for('dashboard')}}#settings">
         <span class="ico">⚙</span>
         Einstellungen
