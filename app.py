@@ -49,7 +49,7 @@ from reportlab.lib.styles import (
 
 from reportlab.lib.enums import TA_CENTER
 
-from notifications import send_family_tracking_email
+from notifications import FAMILY_MESSAGES, notify_family
 import ui
 
 
@@ -813,6 +813,14 @@ def init_db():
         ),
 
     ]
+
+
+    for col in ("status", "error"):
+
+        try:
+            c.execute(f"ALTER TABLE email_log ADD COLUMN {col} TEXT")
+        except Exception:
+            pass
 
 
     for col, definition in order_columns:
@@ -2366,13 +2374,13 @@ def login():
             """
             SELECT *
             FROM users
-            WHERE username=?
+            WHERE LOWER(username)=?
             AND active=1
             """,
             (
                 request.form[
                     "username"
-                ],
+                ].strip().lower(),
             )
         ).fetchone()
 
@@ -2854,14 +2862,55 @@ def order_detail(
     ).fetchall()
 
 
+    emails = c.execute(
+        "SELECT * FROM email_log WHERE order_id=? ORDER BY id DESC LIMIT 10",
+        (order_id,)
+    ).fetchall()
+
+
     c.close()
 
 
     return render_template(
         "order_detail.html",
         order=order,
-        events=events
+        events=events,
+        emails=emails,
+        can_email=order["status"] in FAMILY_MESSAGES
     )
+
+
+# =========================================================
+# FAMILY EMAIL: SEND CURRENT STATUS AGAIN
+# =========================================================
+
+@app.post("/orders/<int:order_id>/email")
+@login_required(["admin", "dispatcher", "hospital"])
+def resend_family_email(order_id):
+
+    c = db()
+
+    order = c.execute(
+        """
+        SELECT o.*, d.name driver_name
+        FROM orders o
+        LEFT JOIN drivers d ON d.id=o.driver_id
+        WHERE o.id=?
+        """,
+        (order_id,)
+    ).fetchone()
+
+    c.close()
+
+    if not order:
+        abort(404)
+
+    if notify_family(order, order["driver_name"] or "", force=True):
+        flash("E-Mail wird gesendet. Das Ergebnis erscheint gleich unten.")
+    else:
+        flash("Für diesen Status gibt es keine E-Mail oder keine Adresse.")
+
+    return redirect(url_for("order_detail", order_id=order_id))
 
 
 # =========================================================
@@ -3331,24 +3380,8 @@ def driver_accept(
     c.close()
 
 
-    if (
-        accepted_order
-        and accepted_order["family_email"]
-        and not accepted_order["family_tracking_sent_at"]
-    ):
-
-        try:
-
-            send_family_tracking_email(
-                accepted_order,
-                d["name"]
-            )
-
-        except Exception:
-
-            # Email failure must never block
-            # driver acceptance.
-            pass
+    if accepted_order:
+        notify_family(accepted_order, d["name"])
 
 
     return redirect(
@@ -3503,15 +3536,18 @@ def driver_status(
 
 
     c.commit()
+
+    updated_order = c.execute(
+        "SELECT * FROM orders WHERE id=?",
+        (order_id,)
+    ).fetchone()
+
     c.close()
 
+    notify_family(updated_order, d["name"])
 
-    return redirect(
-        url_for(
-            "order_detail",
-            order_id=order_id
-        )
-    )
+    # Back to the driver view: that is where the next step button is.
+    return redirect(url_for("driver"))
 
 
 # =========================================================

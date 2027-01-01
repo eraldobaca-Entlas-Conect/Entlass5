@@ -492,6 +492,66 @@ function showECMessage(message){
 
 
 /* =====================================================
+   LIVE STATUS: pages marked data-live update themselves
+   while they are visible.
+   ===================================================== */
+
+(function(){
+
+  const live = document.querySelector('[data-live]');
+
+  if(!live){
+    return;
+  }
+
+  let last = null;
+  let busy = false;
+
+  async function update(){
+
+    if(busy || document.hidden){
+      return;
+    }
+
+    busy = true;
+
+    try{
+
+      const r = await fetch(location.href, {cache:'no-store', credentials:'same-origin'});
+
+      if(r.ok && !r.redirected){
+
+        const next = new DOMParser()
+          .parseFromString(await r.text(), 'text/html')
+          .querySelector('[data-live]');
+
+        if(next && next.innerHTML !== last){
+          if(last !== null || next.innerHTML !== live.innerHTML){
+            live.innerHTML = next.innerHTML;
+          }
+          last = next.innerHTML;
+        }
+
+      }
+
+    }catch(e){
+
+    }finally{
+
+      busy = false;
+
+    }
+
+  }
+
+  setInterval(update, 10000);
+
+  document.addEventListener('visibilitychange', update);
+
+})();
+
+
+/* =====================================================
    REAL BROWSER NOTIFICATION PERMISSION
    ===================================================== */
 

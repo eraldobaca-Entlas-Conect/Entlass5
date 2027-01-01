@@ -1,595 +1,200 @@
-"""ENTLASS-CONNECT family email notifications via Resend."""
+"""ENTLASS-CONNECT status emails to the family via Resend.
+
+The email contains only order number, status, driver and tracking link.
+It never contains patient name, diagnosis, insurance number or reason.
+"""
 
 import json
+import logging
 import os
+import threading
+import urllib.error
 import urllib.request
 from datetime import datetime
 from html import escape
 
-from flask import url_for
+from flask import request, url_for
+
+log = logging.getLogger("gunicorn.error")
+
+# Status -> (subject, sentence). Other status changes send no email,
+# so that the family is informed but not flooded.
+FAMILY_MESSAGES = {
+    "ACCEPTED": (
+        "Transport angenommen",
+        "Der Patiententransport wurde von einem Fahrer angenommen.",
+    ),
+    "TO_PICKUP": (
+        "Fahrer ist unterwegs",
+        "Der Fahrer ist auf dem Weg zum Abholort.",
+    ),
+    "PICKED_UP": (
+        "Patient abgeholt",
+        "Der Patient wurde abgeholt. Der Transport zum Ziel beginnt.",
+    ),
+    "ARRIVED": (
+        "Am Ziel angekommen",
+        "Der Transport ist am Ziel angekommen.",
+    ),
+}
 
 
 def _db():
-    """
-    Import db lazily from app.py.
-
-    This avoids a circular import when app.py imports
-    send_family_tracking_email from this module.
-    """
+    # Imported lazily: app.py imports this module.
     from app import db
     return db()
 
 
-def send_family_tracking_email(
-    order,
-    driver_name=""
-):
-    """
-    Send the family tracking email once via Resend.
-
-    Important:
-    - No WhatsApp
-    - No SMS
-    - No Share
-    - Does not expose diagnosis
-    - Does not expose insurance number
-    - Does not block driver acceptance if sending fails
-    """
-
-    recipient = (
-        order["family_email"]
-        or ""
-    ).strip()
-
-
-    if not recipient:
-
-        return (
-            False,
-            "Keine Familien-E-Mail hinterlegt."
-        )
-
-
-    api_key = (
-        os.getenv(
-            "RESEND_API_KEY",
-            ""
-        )
-        .strip()
+def _tracking_url(token):
+    path = url_for("track", token=token)
+    base = (
+        os.getenv("PUBLIC_BASE_URL", "").strip()
+        or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+        or request.host_url
     )
+    return base.rstrip("/") + path
 
 
-    from_email = (
-        os.getenv(
-            "RESEND_FROM_EMAIL",
-            ""
-        )
-        .strip()
-    )
+def _html(headline, sentence, order_no, driver_name, url):
+    return f"""<!doctype html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f4f7f8;font-family:Arial,sans-serif;color:#17324d">
+<div style="max-width:620px;margin:30px auto;background:#fff;border-radius:12px;padding:30px;box-sizing:border-box">
+<p style="margin:0 0 6px;font-size:13px;font-weight:bold;color:#2e9a8b">ENTLASS-CONNECT</p>
+<h2 style="margin:0 0 12px">{escape(headline)}</h2>
+<p>{escape(sentence)}</p>
+<div style="background:#eef7f4;border-radius:8px;padding:16px;margin:20px 0">
+<p style="margin:5px 0"><strong>Auftrag:</strong> {escape(order_no)}</p>
+<p style="margin:5px 0"><strong>Fahrer:</strong> {escape(driver_name or "zugewiesener Fahrer")}</p>
+</div>
+<p style="margin:25px 0"><a href="{escape(url, quote=True)}" style="display:inline-block;padding:13px 20px;background:#1f7f72;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold">Transport verfolgen</a></p>
+<p style="font-size:12px;color:#667781">Der Link zeigt den aktuellen Stand des Transports.</p>
+</div></body></html>"""
 
 
-    from_name = (
-        os.getenv(
-            "RESEND_FROM_NAME",
-            "ENTLASS-CONNECT"
-        )
-        .strip()
-    )
-
+def _send(recipient, subject, html):
+    """Returns (ok, error). Never raises."""
+    api_key = os.getenv("RESEND_API_KEY", "").strip()
+    from_email = os.getenv("RESEND_FROM_EMAIL", "").strip()
+    from_name = os.getenv("RESEND_FROM_NAME", "ENTLASS-CONNECT").strip()
 
     if not api_key:
-
-        return (
-            False,
-            "RESEND_API_KEY fehlt."
-        )
-
-
+        return False, "RESEND_API_KEY fehlt in Render."
     if not from_email:
+        return False, "RESEND_FROM_EMAIL fehlt in Render."
 
-        return (
-            False,
-            "RESEND_FROM_EMAIL fehlt."
-        )
-
-
-    # =====================================================
-    # CHECK WHETHER THIS EMAIL WAS ALREADY SENT
-    # =====================================================
-
-    c = _db()
-
-    try:
-
-        already_sent = c.execute(
-            """
-            SELECT id
-            FROM email_log
-            WHERE order_id=?
-            AND sent=1
-            LIMIT 1
-            """,
-            (
-                order["id"],
-            )
-        ).fetchone()
-
-
-        # Extra protection using the order itself.
-        already_marked = (
-            order["family_tracking_sent_at"]
-            if "family_tracking_sent_at"
-            in order.keys()
-            else None
-        )
-
-    finally:
-
-        c.close()
-
-
-    if already_sent or already_marked:
-
-        return (
-            True,
-            "Bereits gesendet."
-        )
-
-
-    # =====================================================
-    # BUILD TRACKING URL
-    # =====================================================
-
-    base_url = (
-        os.getenv(
-            "PUBLIC_BASE_URL",
-            ""
-        )
-        .strip()
-        .rstrip("/")
-    )
-
-
-    tracking_path = url_for(
-        "track",
-        token=order[
-            "tracking_token"
-        ]
-    )
-
-
-    if base_url:
-
-        tracking_url = (
-            base_url
-            +
-            tracking_path
-        )
-
-    else:
-
-        tracking_url = url_for(
-            "track",
-            token=order[
-                "tracking_token"
-            ],
-            _external=True
-        )
-
-
-    # =====================================================
-    # SAFE DISPLAY VALUES
-    # =====================================================
-
-    safe_order_no = escape(
-        order["order_no"]
-        or ""
-    )
-
-
-    safe_driver = escape(
-        driver_name
-        or "zugewiesener Fahrer"
-    )
-
-
-    safe_tracking_url = escape(
-        tracking_url,
-        quote=True
-    )
-
-
-    # =====================================================
-    # EMAIL SUBJECT
-    # =====================================================
-
-    subject = (
-        "ENTLASS-CONNECT – "
-        f"Transport {order['order_no']} angenommen"
-    )
-
-
-    # =====================================================
-    # EMAIL HTML
-    # =====================================================
-    #
-    # Intentionally minimal.
-    #
-    # NO:
-    # - diagnosis
-    # - insurance number
-    # - patient reference
-    # - medical reason
-    #
-    # Only transport order number, driver and tracking.
-    #
-    # =====================================================
-
-    html = f"""
-<!doctype html>
-
-<html lang="de">
-
-<head>
-
-<meta charset="utf-8">
-
-<meta
-    name="viewport"
-    content="width=device-width, initial-scale=1"
->
-
-<title>
-    ENTLASS-CONNECT
-</title>
-
-</head>
-
-
-<body
-    style="
-        margin:0;
-        padding:0;
-        background:#f4f7f8;
-        font-family:Arial,sans-serif;
-        color:#17324d;
-    "
->
-
-
-<div
-    style="
-        max-width:620px;
-        margin:30px auto;
-        background:#ffffff;
-        border-radius:12px;
-        padding:30px;
-        box-sizing:border-box;
-    "
->
-
-
-<h2
-    style="
-        margin-top:0;
-        color:#17324d;
-    "
->
-    ENTLASS-CONNECT
-</h2>
-
-
-<p>
-    Der Patiententransport wurde angenommen.
-</p>
-
-
-<div
-    style="
-        background:#eef7f4;
-        border-radius:8px;
-        padding:16px;
-        margin:20px 0;
-    "
->
-
-
-<p
-    style="
-        margin:5px 0;
-    "
->
-
-<strong>
-    Auftrag:
-</strong>
-
-{safe_order_no}
-
-</p>
-
-
-<p
-    style="
-        margin:5px 0;
-    "
->
-
-<strong>
-    Fahrer:
-</strong>
-
-{safe_driver}
-
-</p>
-
-
-</div>
-
-
-<p>
-
-Über den folgenden Link können Sie den
-aktuellen Transportstatus abrufen:
-
-</p>
-
-
-<p
-    style="
-        margin:25px 0;
-    "
->
-
-
-<a
-    href="{safe_tracking_url}"
-    style="
-        display:inline-block;
-        padding:13px 20px;
-        background:#2e9a8b;
-        color:#ffffff;
-        text-decoration:none;
-        border-radius:8px;
-        font-weight:bold;
-    "
->
-
-Transport verfolgen
-
-</a>
-
-
-</p>
-
-
-<p
-    style="
-        font-size:12px;
-        color:#667781;
-    "
->
-
-Dieser Link enthält nur die für die
-Transportverfolgung erforderlichen Informationen.
-
-</p>
-
-
-</div>
-
-
-</body>
-
-</html>
-"""
-
-
-    # =====================================================
-    # RESEND PAYLOAD
-    # =====================================================
-
-    payload = {
-
-        "from": (
-            f"{from_name} <{from_email}>"
-            if from_name
-            else from_email
-        ),
-
-        "to": [
-            recipient
-        ],
-
-        "subject": subject,
-
-        "html": html
-
-    }
-
-
-    request_data = json.dumps(
-        payload
-    ).encode(
-        "utf-8"
-    )
-
+    # RESEND_FROM_EMAIL may already be "Name <address>".
+    sender = from_email if "<" in from_email else f"{from_name} <{from_email}>"
 
     req = urllib.request.Request(
-
-        "https://api.resend.com/emails",
-
-        data=request_data,
-
+        os.getenv("RESEND_API_URL", "https://api.resend.com/emails"),
+        data=json.dumps(
+            {"from": sender, "to": [recipient], "subject": subject, "html": html}
+        ).encode("utf-8"),
         headers={
-
-            "Authorization":
-                f"Bearer {api_key}",
-
-            "Content-Type":
-                "application/json",
-
-            "Accept":
-                "application/json"
-
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            # Resend rejects requests without their own User-Agent (403).
+            "User-Agent": "ENTLASS-CONNECT/1.0",
         },
-
-        method="POST"
-
+        method="POST",
     )
 
+    try:
+        with urllib.request.urlopen(req, timeout=15):
+            return True, ""
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")[:500]
+        try:
+            body = json.loads(body).get("message") or body
+        except (ValueError, AttributeError):
+            pass
+        return False, f"Resend {exc.code}: {body}"
+    except Exception as exc:
+        return False, f"Verbindung zu Resend fehlgeschlagen: {exc}"
 
-    # =====================================================
-    # SEND EMAIL
-    # =====================================================
+
+def _deliver(order_id, order_no, status, recipient, subject, html):
+    ok, error = _send(recipient, subject, html)
+
+    # No email address in the log.
+    if ok:
+        log.info("FAMILY EMAIL sent: order %s status %s", order_no, status)
+    else:
+        log.error("FAMILY EMAIL failed: order %s status %s: %s", order_no, status, error)
+
+    now = datetime.utcnow().isoformat()
 
     try:
-
-        with urllib.request.urlopen(
-            req,
-            timeout=15
-        ) as response:
-
-            response_body = (
-                response
-                .read()
-                .decode(
-                    "utf-8"
-                )
-            )
-
-
-        # =================================================
-        # SUCCESS
-        # =================================================
-
-        now = (
-            datetime.utcnow()
-            .isoformat()
-        )
-
-
         c = _db()
-
         try:
-
             c.execute(
                 """
                 INSERT INTO email_log(
-                    order_id,
-                    recipient,
-                    subject,
-                    body,
-                    created_at,
-                    sent
+                    order_id,recipient,subject,body,created_at,sent,status,error
                 )
-                VALUES(
-                    ?,
-                    ?,
-                    ?,
-                    ?,
-                    ?,
-                    1
-                )
+                VALUES(?,?,?,?,?,?,?,?)
                 """,
-                (
-                    order["id"],
-                    recipient,
-                    subject,
-                    html,
-                    now
-                )
+                (order_id, recipient, subject, "", now, 1 if ok else 0, status, error),
             )
-
-
-            c.execute(
-                """
-                UPDATE orders
-                SET family_tracking_sent_at=?
-                WHERE id=?
-                """,
-                (
-                    now,
-                    order["id"]
+            if ok:
+                c.execute(
+                    "UPDATE orders SET family_tracking_sent_at=? WHERE id=?",
+                    (now, order_id),
                 )
-            )
-
-
             c.commit()
-
         finally:
+            c.close()
+    except Exception:
+        log.exception("FAMILY EMAIL could not be logged: order %s", order_no)
 
+
+def notify_family(order, driver_name="", force=False):
+    """
+    Inform the family about the current status of the order.
+
+    Runs in the background, so the driver never waits for the email and an
+    email problem never blocks a status change. Each status is sent once;
+    force=True repeats it.
+    """
+    status = order["status"]
+    recipient = (order["family_email"] or "").strip()
+
+    if not recipient or status not in FAMILY_MESSAGES:
+        return False
+
+    if not force:
+        c = _db()
+        try:
+            if c.execute(
+                "SELECT id FROM email_log WHERE order_id=? AND status=? AND sent=1",
+                (order["id"], status),
+            ).fetchone():
+                return False
+        finally:
             c.close()
 
+    headline, sentence = FAMILY_MESSAGES[status]
 
-        return (
-            True,
-            response_body
-        )
+    threading.Thread(
+        target=_deliver,
+        args=(
+            order["id"],
+            order["order_no"],
+            status,
+            recipient,
+            f"ENTLASS-CONNECT – {headline} ({order['order_no']})",
+            _html(
+                headline,
+                sentence,
+                order["order_no"] or "",
+                driver_name,
+                _tracking_url(order["tracking_token"]),
+            ),
+        ),
+        daemon=True,
+    ).start()
 
-
-    # =====================================================
-    # EMAIL FAILED
-    # =====================================================
-
-    except Exception as exc:
-
-        # Log the failed attempt.
-        # Do NOT modify the order as "sent".
-        #
-        # This means a later retry remains possible.
-
-        try:
-
-            c = _db()
-
-            try:
-
-                c.execute(
-                    """
-                    INSERT INTO email_log(
-                        order_id,
-                        recipient,
-                        subject,
-                        body,
-                        created_at,
-                        sent
-                    )
-                    VALUES(
-                        ?,
-                        ?,
-                        ?,
-                        ?,
-                        ?,
-                        0
-                    )
-                    """,
-                    (
-                        order["id"],
-                        recipient,
-                        subject,
-                        html,
-                        datetime.utcnow()
-                        .isoformat()
-                    )
-                )
-
-
-                c.commit()
-
-            finally:
-
-                c.close()
-
-        except Exception:
-
-            # Email logging must never break
-            # the driver workflow.
-            pass
-
-
-        return (
-            False,
-            str(exc)
-        )
-        """ENTLASS-CONNECT family email notifications via Resend."""
+    return True

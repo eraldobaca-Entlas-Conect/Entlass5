@@ -11,7 +11,12 @@ Icon paths: Lucide (https://lucide.dev), ISC License,
 Copyright (c) Lucide Icons and Contributors.
 """
 
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
 from markupsafe import Markup
+
+BERLIN = ZoneInfo("Europe/Berlin")
 
 ICONS = {
     'accessibility':
@@ -143,6 +148,17 @@ def datum(value):
     return ".".join(reversed(parts)) if len(parts) == 3 else (value or "")
 
 
+def zeit(value):
+    """Stored UTC timestamp -> local German time."""
+    try:
+        dt = datetime.fromisoformat(str(value))
+    except ValueError:
+        return value or ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(BERLIN).strftime("%d.%m.%Y %H:%M")
+
+
 def init_app(app):
     app.jinja_env.globals.update(icon=icon, transport_icon=transport_icon)
-    app.jinja_env.filters.update(status_label=status_label, datum=datum)
+    app.jinja_env.filters.update(status_label=status_label, datum=datum, zeit=zeit)

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-<main class="page narrow">
+<main class="page narrow" data-live>
   <div class="titlebar">
     <div>
       <span class="eyebrow">ENTLASS-CONNECT · AUFTRAG</span>
@@ -40,10 +40,23 @@
   </section>
   {% endif %}
 
+  {% if session_role in ['admin','dispatcher','hospital'] and order.family_email %}
+  <section class="card">
+    <div class="sectionhead"><h2>{{ icon('mail') }} E-Mail an Angehörige</h2>
+      {% if can_email %}
+      <form method="post" action="{{ url_for('resend_family_email', order_id=order.id) }}"><button class="button secondary" type="submit">{{ icon('send') }} Status senden</button></form>
+      {% endif %}
+    </div>
+    {% for m in emails %}
+      <div class="offer"><div><b>{{ m.status|status_label }}</b><p>{% if m.sent %}{{ icon('circle-check') }} Gesendet{% else %}{{ icon('triangle-alert') }} Nicht gesendet: {{ m.error or 'unbekannter Fehler' }}{% endif %}</p></div><small>{{ m.created_at|zeit }}</small></div>
+    {% else %}<p class="empty">Noch keine E-Mail gesendet.</p>{% endfor %}
+  </section>
+  {% endif %}
+
   <section class="card">
     <div class="sectionhead"><h2>{{ icon('clock') }} Verlauf</h2><span class="tag">{{ events|length }} Ereignisse</span></div>
     {% for e in events %}
-      <div class="offer"><div><b>{{ e.status|status_label }}</b><p>{{ e.note or '' }}</p></div><small>{{ e.created_at[:16]|replace('T',' ') }}</small></div>
+      <div class="offer"><div><b>{{ e.status|status_label }}</b><p>{{ e.note or '' }}</p></div><small>{{ e.created_at|zeit }}</small></div>
     {% else %}<p class="empty">Noch keine Ereignisse.</p>{% endfor %}
   </section>
 </main>

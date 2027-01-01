@@ -1121,7 +1121,17 @@ async function savePermissions({
    GPS
    ===================================================== */
 
+let lastPositionSent = 0;
+let gpsSaved = false;
+
 async function sendPosition(position){
+
+  // The phone can report several positions per second.
+  if(Date.now() - lastPositionSent < 15000){
+    return;
+  }
+
+  lastPositionSent = Date.now();
 
   const status =
     document.getElementById('gpsStatus');
@@ -1151,11 +1161,16 @@ async function sendPosition(position){
       status.textContent='GPS Bereit';
     }
 
-    await savePermissions({
-      gps:true
-    });
+    if(!gpsSaved){
+      gpsSaved = true;
+      await savePermissions({
+        gps:true
+      });
+    }
 
   }catch(error){
+
+    lastPositionSent = 0;
 
     if(status){
       status.textContent='GPS Fehler';
@@ -1335,6 +1350,10 @@ let refreshRunning=false;
 async function refreshOrders(){
 
   if(refreshRunning){
+    return;
+  }
+
+  if(document.hidden){
     return;
   }
 
