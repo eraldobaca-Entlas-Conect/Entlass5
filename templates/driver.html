@@ -717,7 +717,7 @@ body{
       aria-label="Benachrichtigungen aktivieren"
       title="Benachrichtigungen aktivieren"
     >
-      🔔
+      {{ icon('bell') }}
       <span class="ec-bell-dot"></span>
     </button>
 
@@ -731,7 +731,7 @@ body{
       aria-label="Abmelden"
       title="Abmelden"
     >
-      ↪
+      {{ icon('log-out') }}
     </a>
 
   </div>
@@ -801,11 +801,11 @@ body{
 
 <div class="ec-tabs">
 
-  <a class="ec-tab active" href="#neue">
+  <a class="ec-tab {{ 'active' if not active }}" href="#neue">
     Neue ({{ offers|length }})
   </a>
 
-  <a class="ec-tab" href="#aktiv">
+  <a class="ec-tab {{ 'active' if active }}" href="#aktiv">
     Aktive ({{ 1 if active else 0 }})
   </a>
 
@@ -824,29 +824,29 @@ body{
   </span>
 
   <h2>
-    {{ active.status|replace('_',' ')|title }}
+    {{ active.status|status_label }}
   </h2>
 
   <div class="ec-route-grid">
 
     <div class="ec-route-box">
-      <small>ABHOLORT</small>
+      <small>{{ icon('map-pin') }} ABHOLORT</small>
       <b>{{ active.pickup }}</b>
     </div>
 
     <div class="ec-route-box">
-      <small>ZIEL</small>
+      <small>{{ icon('flag') }} ZIEL</small>
       <b>{{ active.destination }}</b>
     </div>
 
     <div class="ec-route-box">
-      <small>TRANSPORTART</small>
+      <small>{{ transport_icon(active.transport_type) }} TRANSPORTART</small>
       <b>{{ active.transport_type|capitalize }}</b>
     </div>
 
     <div class="ec-route-box">
-      <small>TERMIN</small>
-      <b>{{ active.date }} · {{ active.pickup_time }}</b>
+      <small>{{ icon('calendar-clock') }} TERMIN</small>
+      <b>{{ active.date|datum }} · {{ active.pickup_time }}</b>
     </div>
 
   </div>
@@ -859,7 +859,7 @@ body{
     target="_blank"
     rel="noopener"
   >
-    Route zum Abholort
+    {{ icon('navigation') }} Route zum Abholort
   </a>
 
   {% elif active.status in ['PICKED_UP','TO_DESTINATION','ARRIVED'] %}
@@ -870,7 +870,7 @@ body{
     target="_blank"
     rel="noopener"
   >
-    Route zum Ziel
+    {{ icon('navigation') }} Route zum Ziel
   </a>
 
   {% endif %}
@@ -889,11 +889,11 @@ body{
     >
 
     <button
-      class="ec-main-btn ec-light-btn"
+      class="ec-main-btn ec-next-btn"
       type="submit"
     >
-      Nächster Schritt:
-      {{
+      {{ icon('circle-check') }}
+      <span><small>Nächster Schritt</small>{{
         {
           'TO_PICKUP':'Unterwegs zum Abholort',
           'PICKED_UP':'Patient abgeholt',
@@ -901,7 +901,7 @@ body{
           'ARRIVED':'Angekommen',
           'COMPLETED':'Transport abschließen'
         }.get(next_status,'Weiter')
-      }}
+      }}</span>
     </button>
 
   </form>
@@ -941,7 +941,7 @@ body{
       class="ec-main-btn ec-light-btn"
       type="submit"
     >
-      Problem melden
+      {{ icon('triangle-alert') }} Problem melden
     </button>
 
   </form>
@@ -970,35 +970,14 @@ body{
 
       </div>
 
-      <h3>
-        {{ o.pickup }}
-      </h3>
+      <dl class="ec-trip">
+        <div>{{ icon('map-pin') }}<dt>Abholort</dt><dd>{{ o.pickup }}</dd></div>
+        <div>{{ icon('flag') }}<dt>Ziel</dt><dd>{{ o.destination }}</dd></div>
+        <div>{{ icon('calendar-clock') }}<dt>Termin</dt><dd>{{ o.date|datum }} · {{ o.pickup_time }}</dd></div>
+        <div>{{ transport_icon(o.transport_type) }}<dt>Transport</dt><dd>{{ o.transport_type|capitalize }}</dd></div>
+      </dl>
 
-      <div class="ec-offer-location">
-        {{ o.destination }} · {{ o.transport_type|capitalize }}
-      </div>
-
-      <div class="ec-offer-meta">
-
-        <span>
-          ♿
-          <b>{{ o.transport_type|capitalize }}</b>
-        </span>
-
-        <span>
-          📍 {{ o.destination }}
-        </span>
-
-        <span>
-          ◷
-          <b>{{ o.date }} · {{ o.pickup_time }}</b>
-        </span>
-
-        <span>
-          ↗ {{ o.pickup }}
-        </span>
-
-      </div>
+      <div class="ec-decide">
 
       <form
         method="post"
@@ -1009,7 +988,7 @@ body{
           class="ec-main-btn"
           type="submit"
         >
-          ✓ Annehmen
+          {{ icon('check') }} Annehmen
         </button>
 
       </form>
@@ -1023,10 +1002,12 @@ body{
           class="ec-main-btn ec-light-btn"
           type="submit"
         >
-          ✕ Ablehnen
+          {{ icon('x') }} Ablehnen
         </button>
 
       </form>
+
+      </div>
 
     </article>
 
@@ -1042,103 +1023,30 @@ body{
 
 </section>
 
-<section class="ec-quick">
-
-  <div class="ec-quick-head">
-    <strong>Schnellzugriff</strong>
-
-    <a href="{{ url_for('reports') }}">
-      Alle Funktionen →
-    </a>
-  </div>
-
-  <div class="ec-quick-grid">
-
-    <a
-      class="ec-quick-item"
-      href="https://www.google.com/maps"
-      target="_blank"
-      rel="noopener"
-    >
-      <span class="icon">⌖</span>
-      <span>Karte</span>
-    </a>
-
-    <a
-      class="ec-quick-item"
-      href="{{ url_for('reports') }}"
-    >
-      <span class="icon">◷</span>
-      <span>Arbeitszeit</span>
-    </a>
-
-    <a
-      class="ec-quick-item"
-      href="{{ url_for('reports') }}"
-    >
-      <span class="icon">▥</span>
-      <span>Berichte</span>
-    </a>
-
-    <a
-      class="ec-quick-item"
-      href="#permissions"
-    >
-      <span class="icon">⚙</span>
-      <span>Einstellungen</span>
-    </a>
-
-  </div>
-
-</section>
-
 <div class="ec-permission" id="permissions">
 
-  <button
-    type="button"
-    class="ec-permission-btn"
-    onclick="sendGPS()"
-  >
-    📍 GPS aktivieren
+  <button type="button" class="ec-permission-btn" onclick="sendGPS()">
+    {{ icon('locate-fixed') }}
+    <span>
+      Standort
+      <small id="gpsStatus">{{ 'GPS Bereit' if driver.gps_enabled else 'GPS Aus' }}</small>
+    </span>
   </button>
 
-  <button
-    type="button"
-    class="ec-permission-btn"
-    onclick="enableNotifications()"
-  >
-    🔔 Benachrichtigungen aktivieren
+  <button type="button" class="ec-permission-btn" onclick="enableNotifications()">
+    {{ icon('bell') }}
+    <span>
+      Benachrichtigung
+      <small id="pushStatus">{{ 'Push Aktiv' if driver.notification_enabled else 'Push Aus' }}</small>
+    </span>
   </button>
 
 </div>
 
-<div class="ec-status">
+<nav class="ec-bottom-nav" aria-label="Hauptmenü">
 
-  <div class="ec-status-item">
-    <b id="gpsStatus">
-      {{ 'GPS Bereit' if driver.gps_enabled else 'GPS Aus' }}
-    </b>
-    <span>Standort</span>
-  </div>
-
-  <div class="ec-status-item">
-    <b id="pushStatus">
-      {{ 'Push Aktiv' if driver.notification_enabled else 'Push Aus' }}
-    </b>
-    <span>Benachrichtigung</span>
-  </div>
-
-  <div class="ec-status-item">
-    <b>Ja</b>
-    <span>Berechtigt</span>
-  </div>
-
-</div>
-
-<nav class="ec-bottom-nav">
-
-  <a class="ec-nav active" href="#neue">
-    <span class="icon">▣</span>
+  <a class="ec-nav active" href="{{ url_for('driver') }}">
+    <span class="icon">{{ icon('clipboard-list') }}</span>
     <span>
       Aufträge
       {% if offers %}
@@ -1147,19 +1055,14 @@ body{
     </span>
   </a>
 
-  <a class="ec-nav" href="{{ url_for('reports') }}">
-    <span class="icon">◷</span>
-    <span>Verlauf</span>
+  <a class="ec-nav" href="https://www.google.com/maps" target="_blank" rel="noopener">
+    <span class="icon">{{ icon('map') }}</span>
+    <span>Karte</span>
   </a>
 
   <a class="ec-nav" href="{{ url_for('reports') }}">
-    <span class="icon">▥</span>
+    <span class="icon">{{ icon('chart-column') }}</span>
     <span>Berichte</span>
-  </a>
-
-  <a class="ec-nav" href="#aktiv">
-    <span class="icon">♙</span>
-    <span>Fahrer</span>
   </a>
 
 </nav>

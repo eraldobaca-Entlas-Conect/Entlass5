@@ -24,6 +24,7 @@
     href="{{ url_for('static',filename='design.css') }}"
   >
 
+
   <style>
 
     /* =====================================================
@@ -153,10 +154,15 @@
 
   </style>
 
+  <link
+    rel="stylesheet"
+    href="{{ url_for('static',filename='icons.css') }}"
+  >
+
 </head>
 
 
-<body class="{% if session_user %}authenticated{% endif %}">
+<body class="{% if session_user %}authenticated role-{{ session_role }}{% endif %}">
 
 
 {% if session_user %}
@@ -201,8 +207,11 @@
     <a
       class="logout"
       href="{{ url_for('logout') }}"
+      aria-label="Abmelden"
+      title="Abmelden"
     >
-      Abmelden
+      {{ icon('log-out') }}
+      <span>Abmelden</span>
     </a>
 
   </div>
@@ -248,89 +257,62 @@
     </a>
 
 
-    <nav class="side-nav">
+    <nav class="side-nav" aria-label="Hauptmenü">
 
-      <a href="{{url_for('dashboard')}}">
-        <span class="ico">⌂</span>
-        Dashboard
-      </a>
-
-      <a href="{{url_for('new_order')}}">
-        <span class="ico">＋</span>
-        Aufträge
-      </a>
-
-      <a href="{{url_for('dashboard')}}#tracking">
-        <span class="ico">⌖</span>
-        Live-Tracking
-      </a>
-
+      {% set ep = request.endpoint %}
 
       {% if session_role=='driver' %}
 
-      <a href="{{url_for('driver')}}">
-        <span class="ico">♟</span>
-        Fahrer
+      <a class="{{ 'active' if ep=='driver' }}" href="{{url_for('driver')}}">
+        <span class="ico">{{ icon('clipboard-list') }}</span>
+        Meine Aufträge
       </a>
 
       {% else %}
 
-      <a href="{{url_for('dashboard')}}#fahrer">
-        <span class="ico">♟</span>
-        Fahrer
+      <a class="{{ 'active' if ep=='dashboard' }}" href="{{url_for('dashboard')}}">
+        <span class="ico">{{ icon('layout-dashboard') }}</span>
+        Übersicht
       </a>
 
-      <a href="{{url_for('dashboard')}}#disposition">
-        <span class="ico">◈</span>
-        Disposition
+      <a href="{{url_for('new_order')}}">
+        <span class="ico">{{ icon('circle-plus') }}</span>
+        Neuer Auftrag
       </a>
 
       <a href="{{url_for('dashboard')}}#alarme">
-        <span class="ico">⚠</span>
+        <span class="ico">{{ icon('siren') }}</span>
         Alarm Center
       </a>
 
-      {% endif %}
+      <a class="{{ 'active' if ep in ['order_detail','dispatch'] }}" href="{{url_for('dashboard')}}#auftraege">
+        <span class="ico">{{ icon('clipboard-list') }}</span>
+        Aufträge
+      </a>
 
+      <a href="{{url_for('dashboard')}}#fahrer">
+        <span class="ico">{{ icon('ambulance') }}</span>
+        Fahrer
+      </a>
 
       <a href="{{url_for('dashboard')}}#rechnungen">
-        <span class="ico">▣</span>
+        <span class="ico">{{ icon('receipt-text') }}</span>
         Rechnungen
       </a>
 
-
-      {% if session_role!='driver' %}
-
-      <a href="{{url_for('dashboard')}}#krankenhaeuser">
-        <span class="ico">⌂</span>
-        Krankenhäuser
-      </a>
-
-      <a href="{{url_for('dashboard')}}#kostentraeger">
-        <span class="ico">▤</span>
-        Kostenträger
-      </a>
-
       {% endif %}
 
-
-      <a href="{{url_for('reports')}}">
-        <span class="ico">▥</span>
+      <a class="{{ 'active' if ep=='reports' }}" href="{{url_for('reports')}}">
+        <span class="ico">{{ icon('chart-column') }}</span>
         Berichte
       </a>
 
-
       {% if session_role=='admin' %}
-      <a href="{{url_for('users')}}">
-        <span class="ico">☺</span>
+      <a class="{{ 'active' if ep=='users' }}" href="{{url_for('users')}}">
+        <span class="ico">{{ icon('users') }}</span>
         Benutzer
       </a>
       {% endif %}
-
-      <a href="{{url_for('dashboard')}}#settings">
-        <span class="ico">⚙</span>
-        Einstellungen
-      </a>
 
     </nav>
 
@@ -339,9 +321,7 @@
 
       <a href="{{url_for('logout')}}">
 
-        <span class="ico">
-          ↪
-        </span>
+        <span class="ico">{{ icon('log-out') }}</span>
 
         Abmelden
 
@@ -365,9 +345,7 @@
 
     <div class="app-topbar">
 
-      <div class="search">
-        ⌕ &nbsp; Suche...
-      </div>
+      <div></div>
 
 
       <div class="meta">
@@ -382,7 +360,7 @@
           aria-label="Benachrichtigungen aktivieren"
           title="Benachrichtigungen aktivieren"
         >
-          🔔
+          {{ icon('bell') }}
         </button>
 
 
@@ -404,7 +382,7 @@
           aria-label="Abmelden"
           title="Abmelden"
         >
-          ↪
+          {{ icon('log-out') }}
         </a>
 
 
@@ -433,6 +411,32 @@
   </div>
 
 </div>
+
+{% if session_role!='driver' or request.endpoint!='driver' %}
+<nav class="ec-tabbar" aria-label="Hauptmenü">
+
+  {% set ep = request.endpoint %}
+
+  {% if session_role=='driver' %}
+
+  <a href="{{url_for('driver')}}">{{ icon('clipboard-list') }}<span>Aufträge</span></a>
+
+  {% else %}
+
+  <a class="{{ 'active' if ep=='dashboard' }}" href="{{url_for('dashboard')}}">{{ icon('layout-dashboard') }}<span>Übersicht</span></a>
+  <a href="{{url_for('new_order')}}">{{ icon('circle-plus') }}<span>Neu</span></a>
+  <a class="{{ 'active' if ep in ['order_detail','dispatch'] }}" href="{{url_for('dashboard')}}#auftraege">{{ icon('clipboard-list') }}<span>Aufträge</span></a>
+
+  {% endif %}
+
+  <a class="{{ 'active' if ep=='reports' }}" href="{{url_for('reports')}}">{{ icon('chart-column') }}<span>Berichte</span></a>
+
+  {% if session_role=='admin' %}
+  <a class="{{ 'active' if ep=='users' }}" href="{{url_for('users')}}">{{ icon('users') }}<span>Benutzer</span></a>
+  {% endif %}
+
+</nav>
+{% endif %}
 
 {% else %}
 
@@ -542,7 +546,7 @@ async function enableNotifications(){
     ){
 
       showECMessage(
-        '✓ Benachrichtigungen aktiviert.'
+        'Benachrichtigungen aktiviert.'
       );
 
 

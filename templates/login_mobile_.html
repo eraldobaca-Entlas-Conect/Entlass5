@@ -651,6 +651,7 @@ body {
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="ENTLASS-CONNECT">
 
+<link rel="stylesheet" href="{{ url_for('static', filename='icons.css') }}">
 </head>
 
 
@@ -741,7 +742,7 @@ body {
                         )"
                         aria-label="Passwort anzeigen">
 
-                        👁
+                        <span class="eye-on">{{ icon('eye') }}</span><span class="eye-off">{{ icon('eye-off') }}</span>
 
                     </button>
 
@@ -754,7 +755,7 @@ body {
                 type="submit"
                 class="login-button">
 
-                Anmelden →
+                Anmelden {{ icon('arrow-right') }}
 
             </button>
 
@@ -865,7 +866,7 @@ body {
                         )"
                         aria-label="Passwort anzeigen">
 
-                        👁
+                        <span class="eye-on">{{ icon('eye') }}</span><span class="eye-off">{{ icon('eye-off') }}</span>
 
                     </button>
 
@@ -878,7 +879,7 @@ body {
                 type="submit"
                 class="login-button">
 
-                Anmelden →
+                Anmelden {{ icon('arrow-right') }}
 
             </button>
 
@@ -915,7 +916,7 @@ function togglePassword(id, button) {
 
         input.type = "text";
 
-        button.textContent = "🙈";
+        button.classList.add("shown");
 
         button.setAttribute(
             "aria-label",
@@ -926,7 +927,7 @@ function togglePassword(id, button) {
 
         input.type = "password";
 
-        button.textContent = "👁";
+        button.classList.remove("shown");
 
         button.setAttribute(
             "aria-label",

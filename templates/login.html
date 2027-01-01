@@ -242,6 +242,7 @@ body{
     }
 }
 </style>
+<link rel="stylesheet" href="{{ url_for('static', filename='icons.css') }}">
 </head>
 
 <body>
@@ -304,7 +305,7 @@ body{
                         class="password-eye"
                         onclick="togglePassword('desktop-password', this)"
                         aria-label="Passwort anzeigen">
-                        👁
+                        <span class="eye-on">{{ icon('eye') }}</span><span class="eye-off">{{ icon('eye-off') }}</span>
                     </button>
                 </div>
             </div>
@@ -312,7 +313,7 @@ body{
             <button
                 type="submit"
                 class="login-button">
-                Anmelden →
+                Anmelden {{ icon('arrow-right') }}
             </button>
 
             {% if error %}
@@ -333,11 +334,11 @@ function togglePassword(id, button){
 
     if(input.type==="password"){
         input.type="text";
-        button.textContent="🙈";
+        button.classList.add("shown");
         button.setAttribute("aria-label","Passwort verbergen");
     }else{
         input.type="password";
-        button.textContent="👁";
+        button.classList.remove("shown");
         button.setAttribute("aria-label","Passwort anzeigen");
     }
 }

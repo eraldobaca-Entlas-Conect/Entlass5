@@ -50,6 +50,7 @@ from reportlab.lib.styles import (
 from reportlab.lib.enums import TA_CENTER
 
 from notifications import send_family_tracking_email
+import ui
 
 
 # =========================================================
@@ -57,6 +58,7 @@ from notifications import send_family_tracking_email
 # =========================================================
 
 app = Flask(__name__)
+ui.init_app(app)
 
 app.secret_key = os.getenv(
     "SECRET_KEY",

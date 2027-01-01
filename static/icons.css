@@ -1,0 +1,143 @@
+/* ENTLASS-CONNECT — icons, mobile navigation and small usability fixes.
+   Loaded after design.css, which stays untouched. */
+
+.i{width:1.15em;height:1.15em;flex:none;display:inline-block;vertical-align:-.2em}
+
+/* icon + text */
+.button,button,.rowlink,.btn,.back{gap:.5em}
+.button,.rowlink,.back,.ec-main-btn,.login-button,.app-content button:not(.ec-switch){display:inline-flex;align-items:center;justify-content:center}
+.sectionhead h2,.card>h2,.card h3,.section-title{display:flex;align-items:center;gap:.45em}
+.sectionhead h2 .i,.card>h2 .i,.card h3 .i,.section-title .i{color:#1c9e8c}
+.with-i .i{color:#58706c;margin-right:.15em}
+.rowlink{color:#14705f;font-weight:800;white-space:nowrap;min-height:32px}
+td .i,p .i{color:#58706c}
+.alert .i{color:#c0303a}
+
+/* key figures */
+.stats>div>.i{position:absolute;right:16px;top:16px;width:22px;height:22px;color:#8fb3ab}
+
+/* status colours */
+.status{white-space:nowrap}
+td .status{white-space:normal;display:inline-block}
+.status.problem{background:#fbe8eb;color:#9d3943}
+
+.facts>div b{display:flex;align-items:center;gap:.5em}
+.facts>div b .i{color:#1c9e8c}
+.rank span .dot{display:inline-block;margin:0 2px}
+.card+.card,.card+.grid2{margin-top:20px}
+[id]{scroll-margin-top:140px}
+
+/* sidebar */
+.side-nav .ico,.side-bottom .ico{display:grid;place-items:center;width:20px}
+.side-nav .ico .i,.side-bottom .ico .i{width:18px;height:18px}
+.side-nav a{min-height:42px;font-size:13px}
+
+.event div{display:grid;gap:2px}
+
+/* password eye */
+.password-eye .i{width:22px;height:22px}
+.password-eye .eye-off,.password-eye.shown .eye-on{display:none}
+.password-eye.shown .eye-off{display:inline}
+.login-button{gap:.5em}
+
+/* new order page */
+.topbar .logout[aria-label]{display:grid;place-items:center;width:44px;height:44px;padding:0;font-size:19px}
+.btn .i{margin-right:.45em}
+
+/* driver */
+.ec-bell .i,.ec-mobile-logout .i,.ec-global-notification .i,.ec-global-logout .i{width:20px;height:20px}
+.ec-route-box small{display:flex;align-items:center;gap:5px}
+.ec-route-box small .i{width:14px;height:14px;color:#0d7f78}
+.ec-trip{margin:10px 0 12px;display:grid;gap:9px}
+.ec-trip>div{display:grid;grid-template-columns:22px 78px 1fr;align-items:center;gap:8px}
+.ec-trip .i{width:20px;height:20px;color:#0d7f78}
+.ec-trip dt{font-size:13px;color:#566b77}
+.ec-trip dd{margin:0;font-size:15px;font-weight:800;color:#172b4d;overflow-wrap:anywhere}
+.ec-decide{display:grid;grid-template-columns:2fr 1.2fr;gap:8px}
+.ec-decide .ec-main-btn,.ec-active .ec-main-btn{width:100%;min-height:50px;gap:.5em}
+.ec-main-btn.ec-next-btn{background:#1d4f9c !important;color:#fff !important}
+.ec-permission-btn{display:flex !important;align-items:center;justify-content:flex-start !important;gap:10px;text-align:left;min-height:54px}
+.ec-permission-btn .i{width:22px;height:22px}
+.ec-permission-btn small{display:block;font-weight:600;color:#566b77;margin-top:2px}
+.ec-bottom-nav{grid-template-columns:repeat(3,1fr) !important}
+.ec-nav .icon .i{width:22px;height:22px}
+
+/* bottom navigation on phones and tablets */
+.ec-tabbar{display:none}
+
+@media(max-width:900px){
+  /* one header instead of two or three */
+  .authenticated .app-topbar{display:none}
+  .role-driver:has(.driverpage)>.top{display:none}
+
+  /* logout as a red square, at the same place on every page */
+  .top .logout{min-width:0;width:44px;height:44px;padding:0;font-size:19px}
+  .top .logout span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+
+  .grid2>*{min-width:0}
+  .filterbar{display:flex;flex-wrap:wrap;gap:8px}
+  .filterbar select{min-width:0;flex:1 1 180px}
+  .quickgrid input,.quickgrid select{font-size:16px !important}
+  .quickgrid label{font-size:14px}
+  .driverrow{grid-template-columns:10px 1fr auto auto}
+  .driverrow span:last-child{display:inline}
+
+  .ec-tabbar{position:fixed;left:0;right:0;bottom:0;z-index:950;display:flex;background:#fff;border-top:1px solid #dce9e6;padding:6px 6px calc(6px + env(safe-area-inset-bottom));box-shadow:0 -6px 20px rgba(7,58,90,.08)}
+  .ec-tabbar a{flex:1;min-height:50px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:11px;font-weight:700;color:#566b77;border-radius:12px}
+  .ec-tabbar .i{width:23px;height:23px}
+  .ec-tabbar a.active{background:#e7f4f1;color:#0f7566}
+  body:has(.ec-tabbar) .app-content{padding-bottom:calc(90px + env(safe-area-inset-bottom))}
+  [id]{scroll-margin-top:86px}
+}
+
+/* details */
+.grid2>.card+.card{margin-top:0}
+.ec-main-btn small{display:block;font-size:11px;font-weight:600;opacity:.85}
+.ec-stat span,.ec-stat small{font-size:12px !important}
+.ec-route-box small{font-size:11px !important}
+.ec-route-box b{font-size:15px !important}
+.ec-order-no,.ec-offer-no,.ec-auto,.ec-new-badge{font-size:12px !important}
+.ec-main-btn{font-size:15px !important}
+.ec-tab{font-size:14px !important;min-height:44px;display:flex;align-items:center;justify-content:center}
+.ec-nav{font-size:12px !important}
+.ec-permission-btn{font-size:13px !important}
+.ec-permission-btn small{font-size:12px}
+.ec-active~.ec-orders-card:has(.ec-empty){display:none}
+
+@media(min-width:901px){
+  .ec-app-head,.ec-bottom-nav{display:none !important}
+}
+
+@media(max-width:900px){
+  .ec-bell,.ec-mobile-logout{width:44px !important;height:44px !important}
+  .ec-brand-title{font-size:15px !important}
+}
+
+@media(max-width:700px){
+  .sectionhead{flex-wrap:wrap}
+  .sectionhead .tag{max-width:100%}
+
+  /* orders: one card per order instead of a cut-off table */
+  #auftraege .tablewrap{border:0;border-radius:0}
+  #auftraege table,#auftraege tbody{display:block}
+  #auftraege tr:first-child{display:none}
+  #auftraege tr{display:grid;grid-template-columns:1fr auto;gap:8px 12px;border:1px solid #dce9e6;border-radius:14px;padding:14px;margin-bottom:12px}
+  #auftraege td{display:block;border:0;padding:0;font-size:14px}
+  #auftraege td:nth-child(1){grid-area:1/1}
+  #auftraege td:nth-child(4){grid-area:1/2}
+  #auftraege td:nth-child(3){grid-area:2/1/3/3;font-size:15px}
+  #auftraege td:nth-child(2){grid-area:3/1}
+  #auftraege td:nth-child(5){grid-area:3/2;text-align:right}
+  #auftraege td:nth-child(6){grid-area:4/1/5/3}
+  #auftraege td:nth-child(6):not(:has(a)){display:none}
+  #auftraege .rowlink{display:flex;justify-content:center;min-height:44px;border-radius:11px;background:#e7f4f1}
+
+  .actions{flex-direction:row !important}
+  .actions .btn{flex:1;width:auto !important;min-height:48px;padding:10px 8px;font-size:15px;display:inline-flex;align-items:center;justify-content:center}
+}
+
+@media(max-width:600px){
+  /* the driver's name is shown right below the header */
+  .ec-app-head .ec-avatar{display:none}
+  .ec-brand-title{font-size:14px !important}
+}

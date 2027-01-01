@@ -265,6 +265,7 @@
             .actions .btn { width: 100%; }
         }
     </style>
+<link rel="stylesheet" href="{{ url_for('static', filename='icons.css') }}">
 </head>
 <body>
 
@@ -281,20 +282,20 @@
             </div>
         </div>
 
-        <a class="logout" href="{{ url_for('logout') }}">ABMELDEN</a>
+        <a class="logout" href="{{ url_for('logout') }}" aria-label="Abmelden" title="Abmelden">{{ icon('log-out') }}</a>
     </div>
 </header>
 
 <main class="page">
     <div class="heading">
         <h1>Neuer Auftrag</h1>
-        <a class="back" href="{{ url_for('dashboard') }}">← Dashboard</a>
+        <a class="back" href="{{ url_for('dashboard') }}">{{ icon('arrow-left') }} Übersicht</a>
     </div>
 
     <form class="card" method="POST" action="{{ url_for('new_order') }}">
 
         <section class="section">
-            <h2 class="section-title">👤 Patient</h2>
+            <h2 class="section-title">{{ icon('user') }} Patient</h2>
 
             <div class="grid">
                 <div class="field">
@@ -321,7 +322,7 @@
         </section>
 
         <section class="section">
-            <h2 class="section-title">🚑 Transport</h2>
+            <h2 class="section-title">{{ icon('ambulance') }} Transport</h2>
 
             <div class="grid">
                 <div class="field">
@@ -365,7 +366,7 @@
         </section>
 
         <section class="section">
-            <h2 class="section-title">📅 Fahrt</h2>
+            <h2 class="section-title">{{ icon('calendar-clock') }} Fahrt</h2>
 
             <div class="grid">
                 <div class="field">
@@ -392,7 +393,7 @@
         </section>
 
         <section class="section">
-            <h2 class="section-title">📧 Benachrichtigung</h2>
+            <h2 class="section-title">{{ icon('mail') }} Benachrichtigung</h2>
 
             <div class="grid">
                 <div class="field full">
@@ -414,9 +415,9 @@
         </section>
 
         <div class="actions">
-            <a class="btn btn-secondary" href="{{ url_for('dashboard') }}">Abbrechen</a>
+            <a class="btn btn-secondary" href="{{ url_for('dashboard') }}">{{ icon('x') }} Abbrechen</a>
             <button class="btn btn-primary" type="submit">
-                Auftrag erstellen
+                {{ icon('check') }} Auftrag erstellen
             </button>
         </div>
 
