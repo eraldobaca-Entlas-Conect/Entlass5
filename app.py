@@ -2544,6 +2544,44 @@ def dashboard():
 # NEW ORDER
 # =========================================================
 
+ORDER_PREFIX = {
+    "sitzend": "S",
+    "rollstuhl": "R",
+    "liege": "L",
+}
+
+
+def next_order_no(c, transport_type, date):
+    """
+    Short order number with a meaning, e.g. R-020127-03:
+    R = Rollstuhl (S = sitzend, L = Liege), transport on 02.01.27,
+    third order of that day (counted across all transport types).
+    """
+    try:
+        day = datetime.strptime(date, "%Y-%m-%d")
+    except ValueError:
+        day = datetime.now()
+
+    key = f"{day:%d%m%y}"
+
+    if USE_POSTGRES:
+        # Two orders at the same moment must not get the same number.
+        # The lock ends with this transaction.
+        c.execute("SELECT pg_advisory_xact_lock(?)", (int(key),))
+
+    rows = c.execute(
+        "SELECT order_no FROM orders WHERE order_no LIKE ?",
+        (f"_-{key}-%",)
+    ).fetchall()
+
+    last = max(
+        (int(r["order_no"].rsplit("-", 1)[1]) for r in rows),
+        default=0
+    )
+
+    return f"{ORDER_PREFIX.get(transport_type, 'T')}-{key}-{last + 1:02d}"
+
+
 @app.route(
     "/orders/new",
     methods=[
@@ -2576,13 +2614,10 @@ def new_order():
     # ORDER NUMBER
     # =====================================================
 
-    now = datetime.now()
-
-
-    order_no = (
-        f"EC-{now:%Y%m%d}-"
-        f"{now:%H%M%S}-"
-        f"{secrets.token_hex(2).upper()}"
+    order_no = next_order_no(
+        c,
+        data.get("transport_type", "sitzend").strip(),
+        data.get("date", "").strip()
     )
 
 
