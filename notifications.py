@@ -45,8 +45,8 @@ def _db():
     return db()
 
 
-def _tracking_url(token):
-    path = url_for("track", token=token)
+def public_url(endpoint, **values):
+    path = url_for(endpoint, **values)
     base = (
         os.getenv("PUBLIC_BASE_URL", "").strip()
         or os.getenv("RENDER_EXTERNAL_URL", "").strip()
@@ -151,7 +151,7 @@ def _deliver(order_id, order_no, status, recipient, subject, html):
         log.exception("FAMILY EMAIL could not be logged: order %s", order_no)
 
 
-def notify_family(order, driver_name="", force=False):
+def notify_family(order, driver_name="", force=False, taxi=False):
     """
     Inform the family about the current status of the order.
 
@@ -178,6 +178,10 @@ def notify_family(order, driver_name="", force=False):
 
     headline, sentence = FAMILY_MESSAGES[status]
 
+    if taxi and status == "ACCEPTED":
+        headline = "Taxi hat die Fahrt übernommen"
+        sentence = "Ein Taxi übernimmt den Transport."
+
     threading.Thread(
         target=_deliver,
         args=(
@@ -191,10 +195,59 @@ def notify_family(order, driver_name="", force=False):
                 sentence,
                 order["order_no"] or "",
                 driver_name,
-                _tracking_url(order["tracking_token"]),
+                public_url("track", token=order["tracking_token"]),
             ),
         ),
         daemon=True,
     ).start()
 
     return True
+
+
+def send_taxi_request(order, recipient, url, minutes, on_error):
+    """
+    Ask a taxi company by email. No patient name: the company sees it on
+    the page behind the link once it has accepted.
+    """
+    def row(label, value):
+        return (
+            f'<p style="margin:5px 0"><strong>{label}:</strong> '
+            f"{escape(str(value or '—'))}</p>"
+        )
+
+    try:
+        day = datetime.strptime(order["date"], "%Y-%m-%d").strftime("%d.%m.%Y")
+    except (TypeError, ValueError):
+        day = order["date"]
+
+    html = f"""<!doctype html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f4f7f8;font-family:Arial,sans-serif;color:#17324d">
+<div style="max-width:620px;margin:30px auto;background:#fff;border-radius:12px;padding:30px;box-sizing:border-box">
+<p style="margin:0 0 6px;font-size:13px;font-weight:bold;color:#2e9a8b">MobiVita</p>
+<h2 style="margin:0 0 12px">Neue Fahrt: {escape(str(day))}, {escape(str(order["pickup_time"]))} Uhr</h2>
+<p>Können Sie diese Fahrt übernehmen? Der Fahrgast sitzt und steigt ohne Hilfe ein und aus.</p>
+<div style="background:#eef7f4;border-radius:8px;padding:16px;margin:20px 0">
+{row("Auftrag", order["order_no"])}{row("Abholung", order["pickup"])}{row("Ziel", order["destination"])}
+</div>
+<p style="margin:25px 0"><a href="{escape(url, quote=True)}" style="display:inline-block;padding:15px 24px;background:#1f7f72;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold">Fahrt ansehen und annehmen</a></p>
+<p style="font-size:13px;color:#4c6070">Bitte antworten Sie innerhalb von {minutes} Minuten. Danach fragen wir gegebenenfalls ein anderes Unternehmen.</p>
+</div></body></html>"""
+
+    subject = (
+        f"Neue Fahrt {day}, {order['pickup_time']} Uhr ({order['order_no']})"
+    )
+
+    def work():
+        ok, error = _send(recipient, subject, html)
+        if ok:
+            log.info("TAXI EMAIL sent: order %s", order["order_no"])
+            return
+        log.error("TAXI EMAIL failed: order %s: %s", order["order_no"], error)
+        try:
+            on_error(error)
+        except Exception:
+            log.exception("TAXI EMAIL failure not stored: %s", order["order_no"])
+
+    threading.Thread(target=work, daemon=True).start()

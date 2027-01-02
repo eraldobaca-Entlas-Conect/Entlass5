@@ -211,3 +211,11 @@ td .status{white-space:normal;display:inline-block}
 .firm summary{position:relative;padding-right:28px}
 .firm summary::after{content:"+";position:absolute;right:6px;top:50%;transform:translateY(-50%);font-size:22px;color:#14806f}
 .firm[open] summary::after{content:"–"}
+
+/* taxi page behind the email link */
+.tripfacts{margin:18px 0}
+.tripfacts dt{font-size:13px;font-weight:700;color:#58706c;margin-top:14px;display:flex;align-items:center;gap:6px}
+.tripfacts dd{margin:3px 0 0;font-size:17px;font-weight:600;color:#073a5a}
+.taxi form{margin-top:10px}
+.taxi .big{width:100%;min-height:56px;font-size:17px;justify-content:center}
+.taxi-note{margin-top:16px;border-left:4px solid #e0a100}

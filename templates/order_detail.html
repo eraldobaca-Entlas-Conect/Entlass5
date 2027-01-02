@@ -10,6 +10,10 @@
     <a class="button secondary" href="{{ url_for('dashboard') if session_role != 'driver' else url_for('driver') }}">{{ icon('arrow-left') }} Zurück</a>
   </div>
 
+  {% if order.company_kind=='taxi' and not order.driver_id and order.status!='PROBLEM' %}
+  <section class="card taxi-note"><b class="with-i">{{ icon('car-taxi-front') }} {% if order.status=='OFFERED' %}{{ order.company_name }} wurde per E-Mail gefragt. Antwort steht noch aus.{% else %}{{ order.company_name }} hat die Fahrt übernommen.{% endif %}</b></section>
+  {% endif %}
+
   <section class="card">
     <div class="sectionhead"><h2>{{ icon('clipboard-list') }} Auftragsdaten</h2><span class="status {{ order.status|lower }}">{{ order.status|status_label }}</span></div>
     <div class="grid2 facts">
@@ -22,7 +26,7 @@
       <div><b>{{ icon('receipt-text') }} Kostenträger</b><p>{{ order.payer or '—' }}</p></div>
       <div><b>{{ icon('building-2') }} Einrichtung</b><p>{{ order.org_name or '—' }}</p></div>
       <div><b>{{ icon('mail') }} Angehörige E-Mail</b><p>{{ order.family_email or '—' }}</p></div>
-      <div><b>{{ icon('ambulance') }} Fahrer</b><p>{{ order.driver_name or 'Noch nicht zugewiesen' }}</p></div>
+      <div><b>{{ icon('ambulance') }} Fahrer</b><p>{{ order.driver_name or ('Taxi' if order.company_kind=='taxi' and order.status not in ['NEW','OFFERED'] else 'Noch nicht zugewiesen') }}</p></div>
       <div><b>{{ icon('building-2') }} Firma</b><p>{{ order.company_name or '—' }}</p></div>
       <div><b>{{ icon('navigation') }} Tracking</b><p>{% if order.tracking_token %}<a href="{{ url_for('track', token=order.tracking_token) }}" target="_blank">Tracking öffnen</a>{% else %}—{% endif %}</p></div>
     </div>

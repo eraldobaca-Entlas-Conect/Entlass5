@@ -1,0 +1,23 @@
+{% extends "base.html" %}{% block content %}
+<main class="track taxi"><div class="brandcenter"><img alt="" src="{{url_for('static',filename='img/logo.jpeg')}}"><div><b class="brand-name">Mobi<span>Vita</span></b><small>{{o.offer_company_name}}</small></div></div>
+<section class="card">
+<span class="eyebrow">{{o.order_no}}</span>
+<h1>{% if can_accept %}Neue Fahrt{% elif mine and o.status=='COMPLETED' %}Fahrt beendet{% elif mine %}Ihre Fahrt{% else %}Nicht mehr verfügbar{% endif %}</h1>
+{% if can_accept or (mine and o.status!='COMPLETED') %}
+<dl class="tripfacts">
+<dt>{{icon('calendar-clock')}} Abholzeit</dt><dd>{{o.date|datum}} · {{o.pickup_time}} Uhr</dd>
+<dt>{{icon('map-pin')}} Abholort</dt><dd>{{o.pickup}}</dd>
+<dt>{{icon('flag')}} Ziel</dt><dd>{{o.destination}}</dd>
+<dt>{{icon('user')}} Fahrgast</dt><dd>{% if mine %}{{o.patient_name}}{% else %}Name nach der Annahme sichtbar{% endif %}</dd>
+<dt>{{icon('armchair')}} Hinweis</dt><dd>Sitzt und steigt ohne Hilfe ein und aus.</dd>
+</dl>
+{% endif %}
+{% if can_accept %}
+<form method="post"><input type="hidden" name="action" value="accept"><button class="button big" type="submit">{{icon('check')}} Fahrt annehmen</button></form>
+<form method="post"><input type="hidden" name="action" value="decline"><button class="button secondary big" type="submit">{{icon('x')}} Ablehnen</button></form>
+{% elif next_step %}
+<form method="post"><input type="hidden" name="action" value="{{next_step}}"><button class="button big" type="submit">{{icon('check')}} {{'Fahrgast abgeholt' if next_step=='PICKED_UP' else 'Fahrt beendet'}}</button></form>
+{% if o.status=='ACCEPTED' %}<form method="post"><input type="hidden" name="action" value="problem"><button class="button secondary big" type="submit">{{icon('triangle-alert')}} Fahrt doch nicht möglich</button></form>{% endif %}
+{% elif mine %}<p>Vielen Dank. Es ist nichts weiter zu tun.</p>
+{% else %}<p>Diese Anfrage ist erledigt oder wurde anders vergeben. Sie müssen nichts tun.</p>{% endif %}
+</section></main>{% endblock %}

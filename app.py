@@ -52,7 +52,9 @@ from reportlab.lib.styles import (
 
 from reportlab.lib.enums import TA_CENTER
 
-from notifications import FAMILY_MESSAGES, notify_family
+from notifications import (
+    FAMILY_MESSAGES, notify_family, public_url, send_taxi_request
+)
 import ui
 
 
@@ -187,6 +189,67 @@ def _rejected_driver_ids(c, order_id):
 # because no driver is on duty at that moment.
 TAXI_WINDOW_HOURS = 2
 
+# A taxi company is asked by email, so it gets more time than a driver.
+TAXI_MAIL_TIMEOUT_MINUTES = 10
+
+
+def taxi_companies_by_mail(c, order_id, only_declined=False):
+    """
+    Active taxi companies with an email address, in driver form (id None).
+
+    Companies that were already asked for this order are left out. By hand
+    (only_declined) a company that did not answer can be asked again.
+    """
+    return [
+        {
+            "id": None,
+            "name": co["name"],
+            "capability": "sitzend",
+            "company_id": co["id"],
+            "company_name": co["name"],
+            "company_kind": "taxi",
+        }
+        for co in c.execute(
+            f"""
+            SELECT co.* FROM companies co
+            WHERE co.kind='taxi' AND co.active=1 AND COALESCE(co.email,'')<>''
+            AND NOT EXISTS(
+                SELECT 1 FROM taxi_offers t
+                WHERE t.order_id=? AND t.company_id=co.id
+                {"AND t.status IN ('DECLINED','CANCELLED')" if only_declined else ""}
+            )
+            ORDER BY
+                (SELECT COUNT(*) FROM taxi_offers t WHERE t.company_id=co.id),
+                co.name
+            """,
+            (order_id,)
+        ).fetchall()
+    ]
+
+
+def open_taxi_offer(c, order_id, company):
+    """
+    One link per request. The email goes out after the response, when the
+    offer is stored (see send_taxi_mails).
+    """
+    token = secrets.token_urlsafe(24)
+    close_taxi_offers(c, order_id)
+    c.execute(
+        """
+        INSERT INTO taxi_offers(order_id,company_id,token,status,created_at)
+        VALUES(?,?,?,'OPEN',?)
+        """,
+        (order_id, company["company_id"], token, _utc_now_iso())
+    )
+    g.setdefault("taxi_mails", []).append(token)
+
+
+def close_taxi_offers(c, order_id):
+    c.execute(
+        "UPDATE taxi_offers SET status='EXPIRED' WHERE order_id=? AND status='OPEN'",
+        (order_id,)
+    )
+
 
 def taxi_suitable(order):
     """Only for patients who sit and get in and out without any help."""
@@ -207,19 +270,21 @@ def _pickup_is_near(order):
     return pickup - datetime.now(ui.BERLIN) <= timedelta(hours=TAXI_WINDOW_HOURS)
 
 
-def driver_pool(c, order, exclude=()):
+def driver_pool(c, order, exclude=(), by_hand=False):
     """
     Drivers who may get this order, best first, and a reason if there are none.
 
     1. Free drivers of the patient transport companies.
-    2. Taxi drivers ONLY if none of those is free AND the patient is suitable
-       for a taxi AND the pickup is near.
+    2. Taxi companies ONLY if none of those is free AND the patient is suitable
+       for a taxi AND the pickup is near. A company with an email address is
+       asked by email, otherwise its drivers in the app are asked.
 
     Orders are spread evenly: whoever has waited longest for an offer is next.
     """
     rows = c.execute(
         """
         SELECT d.*, co.name company_name, co.kind company_kind,
+            co.email company_email,
             (SELECT COUNT(*) FROM orders o
              WHERE o.driver_id=d.id AND o.status='OFFERED' AND o.id<>?) pending
         FROM drivers d
@@ -243,7 +308,10 @@ def driver_pool(c, order, exclude=()):
     if transport:
         return transport, ""
 
-    taxis = [d for d in free if d["company_kind"] == "taxi"]
+    taxis = taxi_companies_by_mail(c, order["id"], by_hand) + [
+        d for d in free
+        if d["company_kind"] == "taxi" and not d["company_email"]
+    ]
 
     if not taxi_suitable(order):
         return [], "Kein passender Fahrer verfügbar. Ein Taxi kommt für diesen Patienten nicht infrage."
@@ -268,7 +336,6 @@ def _expire_stale_offers(c):
     """
 
     now = _utc_now()
-    cutoff = now - timedelta(minutes=OFFER_TIMEOUT_MINUTES)
 
     stale = c.execute(
         """
@@ -282,10 +349,15 @@ def _expire_stale_offers(c):
     for order in stale:
         started = _parse_datetime(order["offer_started_at"])
 
-        if not started or started > cutoff:
+        by_mail = order["driver_id"] is None
+        minutes = TAXI_MAIL_TIMEOUT_MINUTES if by_mail else OFFER_TIMEOUT_MINUTES
+
+        if not started or started > now - timedelta(minutes=minutes):
             continue
 
         previous_driver_id = order["driver_id"]
+
+        close_taxi_offers(c, order["id"])
 
         candidates, _ = driver_pool(
             c,
@@ -295,6 +367,9 @@ def _expire_stale_offers(c):
 
         if candidates:
             d = candidates[0]
+
+            if d["id"] is None:
+                open_taxi_offer(c, order["id"], d)
 
             round_no = int(order["offer_round"] or 0) + 1
             new_time = _utc_now_iso()
@@ -346,7 +421,7 @@ def _expire_stale_offers(c):
                     order["id"],
                     "OFFERED",
                     (
-                        "3-Minuten-Angebot abgelaufen. "
+                        f"{minutes}-Minuten-Angebot abgelaufen. "
                         f"Neues Angebot an {d['name']}."
                     ),
                     new_time
@@ -384,7 +459,7 @@ def _expire_stale_offers(c):
                     order["id"],
                     "OFFER_EXPIRED",
                     (
-                        "3-Minuten-Angebot abgelaufen. "
+                        f"{minutes}-Minuten-Angebot abgelaufen. "
                         "Kein weiterer passender Fahrer verfügbar."
                     ),
                     _utc_now_iso()
@@ -747,6 +822,15 @@ def init_db():
       phone TEXT,
       email TEXT,
       active INTEGER DEFAULT 1,
+      created_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS taxi_offers(
+      id INTEGER PRIMARY KEY,
+      order_id INTEGER NOT NULL,
+      company_id INTEGER NOT NULL,
+      token TEXT UNIQUE NOT NULL,
+      status TEXT NOT NULL,
       created_at TEXT
     );
 
@@ -3538,7 +3622,7 @@ def dispatch(order_id):
         c.close()
         abort(404)
 
-    pool, reason = driver_pool(c, order, _rejected_driver_ids(c, order_id))
+    pool, reason = driver_pool(c, order, _rejected_driver_ids(c, order_id), True)
     c.close()
 
     u = current_user()
@@ -3557,7 +3641,7 @@ def dispatch(order_id):
 
 
 
-def _dispatch_order(order_id, requested_driver_id=None, company_id=None):
+def _dispatch_order(order_id, requested_driver_id=None, company_id=None, by_hand=True):
     c = db()
 
     # First release offers that have already expired.
@@ -3583,7 +3667,7 @@ def _dispatch_order(order_id, requested_driver_id=None, company_id=None):
     # A driver who declined is skipped, unless the dispatcher picks him by hand.
     # That does not make a taxi possible: a free transport driver comes first.
     rejected = _rejected_driver_ids(c, order_id)
-    candidates, reason = driver_pool(c, order, rejected)
+    candidates, reason = driver_pool(c, order, rejected, by_hand)
 
     if requested_driver_id:
         chosen = [d for d in candidates if d["id"] == requested_driver_id]
@@ -3610,6 +3694,14 @@ def _dispatch_order(order_id, requested_driver_id=None, company_id=None):
         return {"error": reason}, 409
 
     d = candidates[0]
+
+    by_mail = d["id"] is None
+    minutes = TAXI_MAIL_TIMEOUT_MINUTES if by_mail else OFFER_TIMEOUT_MINUTES
+
+    if by_mail:
+        open_taxi_offer(c, order_id, d)
+    else:
+        close_taxi_offers(c, order_id)
 
     now = _utc_now_iso()
     round_no = int(order["offer_round"] or 0) + 1
@@ -3660,8 +3752,9 @@ def _dispatch_order(order_id, requested_driver_id=None, company_id=None):
             order_id,
             "OFFERED",
             (
-                f"3-Minuten-Angebot an {d['name']}"
-                f"{' (' + d['company_name'] + ')' if d['company_name'] else ''} "
+                f"{minutes}-Minuten-Angebot an {d['name']}"
+                f"{' per E-Mail' if by_mail else ''}"
+                f"{' (' + d['company_name'] + ')' if d['company_name'] and not by_mail else ''} "
                 f"(Runde {round_no})"
             ),
             now
@@ -3675,7 +3768,7 @@ def _dispatch_order(order_id, requested_driver_id=None, company_id=None):
         "ok": True,
         "driver": d["name"],
         "offer_round": round_no,
-        "offer_timeout_minutes": OFFER_TIMEOUT_MINUTES
+        "offer_timeout_minutes": minutes
     }, 200
 
 
@@ -4785,6 +4878,221 @@ def reports():
 # TRACK
 # =========================================================
 
+# =========================================================
+# TAXI: ACCEPT AND REPORT WITH THE LINK FROM THE EMAIL
+# =========================================================
+
+# A taxi has no driver app, so it reports only two steps.
+TAXI_NEXT = {"ACCEPTED": "PICKED_UP", "PICKED_UP": "COMPLETED"}
+
+
+@app.after_request
+def send_taxi_mails(response):
+    """Send queued taxi requests; the offers are committed by now."""
+    for token in g.pop("taxi_mails", []):
+        c = db()
+        row = c.execute(
+            """
+            SELECT o.*, co.email company_email
+            FROM taxi_offers t
+            JOIN orders o ON o.id=t.order_id
+            JOIN companies co ON co.id=t.company_id
+            WHERE t.token=? AND t.status='OPEN'
+            """,
+            (token,)
+        ).fetchone()
+        c.close()
+
+        if row:
+            send_taxi_request(
+                row,
+                row["company_email"],
+                public_url("taxi_offer", token=token),
+                TAXI_MAIL_TIMEOUT_MINUTES,
+                lambda error, token=token: taxi_mail_failed(token, error)
+            )
+
+    return response
+
+
+def taxi_mail_failed(token, error):
+    """Without the email nobody can accept: back to NEW, with the reason."""
+    c = db()
+    t = c.execute("SELECT * FROM taxi_offers WHERE token=?", (token,)).fetchone()
+    c.execute("UPDATE taxi_offers SET status='FAILED' WHERE token=?", (token,))
+    changed = c.execute(
+        """
+        UPDATE orders
+        SET status='NEW', company_id=NULL, offer_started_at=NULL
+        WHERE id=? AND status='OFFERED' AND driver_id IS NULL AND company_id=?
+        """,
+        (t["order_id"], t["company_id"])
+    ).rowcount
+    if changed:
+        c.execute(
+            "INSERT INTO events(order_id,status,note,created_at) VALUES(?,?,?,?)",
+            (
+                t["order_id"], "TAXI_MAIL_FAILED",
+                f"E-Mail an das Taxi konnte nicht gesendet werden: {error}",
+                _utc_now_iso()
+            )
+        )
+    c.commit()
+    c.close()
+
+
+@app.route("/taxi/<token>", methods=["GET", "POST"])
+def taxi_offer(token):
+    """
+    GET never changes anything: mail programs open links on their own.
+    The patient's name is shown only after the taxi has accepted.
+    """
+    c = db()
+
+    def load():
+        return c.execute(
+            """
+            SELECT o.*, t.id offer_id, t.status offer_status,
+                t.company_id offer_company, t.created_at offer_created,
+                co.name offer_company_name
+            FROM taxi_offers t
+            JOIN orders o ON o.id=t.order_id
+            JOIN companies co ON co.id=t.company_id
+            WHERE t.token=?
+            """,
+            (token,)
+        ).fetchone()
+
+    o = load()
+
+    if not o:
+        c.close()
+        abort(404)
+
+    sent = _parse_datetime(o["offer_created"])
+    fresh = bool(sent) and _utc_now() - sent < timedelta(hours=24)
+
+    # A late answer still helps as long as nobody else has the order.
+    can_accept = fresh and o["offer_status"] in ("OPEN", "EXPIRED") and (
+        o["status"] == "NEW"
+        or (
+            o["status"] == "OFFERED"
+            and o["driver_id"] is None
+            and o["company_id"] == o["offer_company"]
+        )
+    )
+    mine = (
+        fresh
+        and o["offer_status"] == "ACCEPTED"
+        and o["driver_id"] is None
+        and o["company_id"] == o["offer_company"]
+    )
+
+    if request.method == "POST":
+
+        action = request.form.get("action", "")
+        name = o["offer_company_name"]
+        steps, mail, redispatch = [], None, False
+
+        if action == "accept" and can_accept:
+            # The condition is repeated here: only one can win the order.
+            if c.execute(
+                """
+                UPDATE orders
+                SET status='ACCEPTED', company_id=?, driver_id=NULL,
+                    offer_started_at=NULL
+                WHERE id=? AND (
+                    status='NEW'
+                    OR (status='OFFERED' AND driver_id IS NULL AND company_id=?)
+                )
+                """,
+                (o["offer_company"], o["id"], o["offer_company"])
+            ).rowcount:
+                close_taxi_offers(c, o["id"])
+                c.execute(
+                    "UPDATE taxi_offers SET status='ACCEPTED' WHERE id=?",
+                    (o["offer_id"],)
+                )
+                steps = [("ACCEPTED", f"{name} hat die Fahrt übernommen.")]
+                mail = "ACCEPTED"
+
+        elif action == "decline" and can_accept:
+            c.execute(
+                "UPDATE taxi_offers SET status='DECLINED' WHERE id=?",
+                (o["offer_id"],)
+            )
+            if o["status"] == "OFFERED":
+                c.execute(
+                    """
+                    UPDATE orders
+                    SET status='NEW', company_id=NULL, offer_started_at=NULL
+                    WHERE id=? AND status='OFFERED' AND driver_id IS NULL
+                    """,
+                    (o["id"],)
+                )
+                redispatch = True
+            steps = [("REJECTED", f"{name} hat abgelehnt.")]
+
+        elif action == "problem" and mine and o["status"] == "ACCEPTED":
+            c.execute(
+                "UPDATE taxi_offers SET status='CANCELLED' WHERE id=?",
+                (o["offer_id"],)
+            )
+            c.execute("UPDATE orders SET status='PROBLEM' WHERE id=?", (o["id"],))
+            steps = [("PROBLEM", f"{name} kann die Fahrt doch nicht übernehmen.")]
+
+        elif mine and action and TAXI_NEXT.get(o["status"]) == action:
+            if c.execute(
+                "UPDATE orders SET status=? WHERE id=? AND status=?",
+                (action, o["id"], o["status"])
+            ).rowcount:
+                if action == "COMPLETED":
+                    c.execute(
+                        "UPDATE orders SET completed_at=? WHERE id=?",
+                        (datetime.utcnow().isoformat(), o["id"])
+                    )
+                    steps = [
+                        ("ARRIVED", f"Am Ziel angekommen ({name})."),
+                        ("COMPLETED", f"Fahrt beendet ({name}).")
+                    ]
+                    mail = "ARRIVED"
+                else:
+                    steps = [(action, f"Patient abgeholt ({name}).")]
+                    mail = action
+
+        for status, note in steps:
+            c.execute(
+                "INSERT INTO events(order_id,status,note,created_at) VALUES(?,?,?,?)",
+                (o["id"], status, note, _utc_now_iso())
+            )
+
+        c.commit()
+        c.close()
+
+        if mail:
+            notify_family({**dict(o), "status": mail}, name, taxi=True)
+        if redispatch:
+            _dispatch_order(o["id"], by_hand=False)
+
+        return redirect(url_for("taxi_offer", token=token))
+
+    c.close()
+
+    response = app.make_response(
+        render_template(
+            "taxi.html",
+            o=o,
+            can_accept=can_accept,
+            mine=mine,
+            next_step=TAXI_NEXT.get(o["status"]) if mine else None
+        )
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Robots-Tag"] = "noindex"
+    return response
+
+
 @app.get(
     "/track/<token>"
 )
@@ -4799,8 +5107,11 @@ def track(token):
             o.*,
             d.name driver_name,
             d.lat,
-            d.lng
+            d.lng,
+            co.kind company_kind
         FROM orders o
+        LEFT JOIN companies co
+            ON co.id=o.company_id
         LEFT JOIN drivers d
             ON d.id=o.driver_id
         WHERE o.tracking_token=?
@@ -5084,7 +5395,7 @@ def driver_reject(order_id):
 
     # Offer it to the next suitable driver. If there is none, the order
     # stays NEW and shows up in the Alarm Center for the dispatcher.
-    _dispatch_order(order_id)
+    _dispatch_order(order_id, by_hand=False)
 
     return redirect(url_for("driver"))
 

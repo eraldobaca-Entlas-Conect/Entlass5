@@ -20,7 +20,7 @@
 <label>Telefon<input name="phone" type="tel" value="{{co.phone or ''}}"></label>
 <label>E-Mail<input name="email" type="email" value="{{co.email or ''}}"></label>
 <label>Status<select name="active"><option value="1">Aktiv</option><option value="0" {{'selected' if not co.active}}>Pausiert, bekommt keine Aufträge</option></select></label>
-</div><button class="button secondary" type="submit">{{icon('check')}} Speichern</button></form></details>{% endfor %}
+</div>{% if co.kind=='taxi' %}<p class="muted">Mit E-Mail-Adresse bekommt das Taxi jede Anfrage per E-Mail und nimmt sie über einen Link an, ohne Anmeldung.</p>{% endif %}<button class="button secondary" type="submit">{{icon('check')}} Speichern</button></form></details>{% endfor %}
 <form method="post" action="{{url_for('company_save')}}"><div class="quickgrid">
 <label>Neue Firma<input name="name" required></label>
 <label>Art<select name="kind">{% for k,v in company_kinds.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select></label>
