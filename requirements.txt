@@ -4,3 +4,5 @@ reportlab==4.4.3
 Werkzeug==3.1.3
 psycopg[binary]
 tzdata
+pillow
+pypdfium2==5.16.1

@@ -28,7 +28,7 @@
       <div><b>{{ icon('mail') }} Angehörige E-Mail</b><p>{{ order.family_email or '—' }}</p></div>
       <div><b>{{ icon('ambulance') }} Fahrer</b><p>{{ order.driver_name or ('Taxi' if order.company_kind=='taxi' and order.status not in ['NEW','OFFERED'] else 'Noch nicht zugewiesen') }}</p></div>
       <div><b>{{ icon('building-2') }} Firma</b><p>{{ order.company_name or '—' }}</p></div>
-      <div><b>{{ icon('navigation') }} Tracking</b><p>{% if order.tracking_token %}<a href="{{ url_for('track', token=order.tracking_token) }}" target="_blank">Tracking öffnen</a>{% else %}—{% endif %}</p></div>
+      <div><b>{{ icon('navigation') }} Tracking</b><p>{% if order.tracking_token %}<a href="{{ url_for('track', token=order.tracking_token) }}">Tracking öffnen</a>{% else %}—{% endif %}</p></div>
     </div>
   </section>
 

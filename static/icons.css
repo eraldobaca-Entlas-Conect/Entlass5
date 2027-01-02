@@ -219,3 +219,8 @@ td .status{white-space:normal;display:inline-block}
 .taxi form{margin-top:10px}
 .taxi .big{width:100%;min-height:56px;font-size:17px;justify-content:center}
 .taxi-note{margin-top:16px;border-left:4px solid #e0a100}
+
+/* invoice page */
+.filebar{display:flex;gap:10px;margin:0 0 16px}
+.filebar .button{flex:1;min-height:50px;justify-content:center}
+.sheet{display:block;width:100%;height:auto;background:#fff;border:1px solid #d5e2e0;border-radius:10px;margin-bottom:16px}

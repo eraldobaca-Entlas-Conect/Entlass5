@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block content %}
+<main class="page narrow">
+<div class="titlebar"><div><span class="eyebrow">RECHNUNG</span><h1>{{inv.invoice_no}}</h1></div></div>
+<div class="filebar">
+<a class="button secondary" href="{{url_for('dashboard')}}">{{icon('arrow-left')}} Zurück</a>
+<a class="button" data-file="{{inv.invoice_no}}.pdf" data-type="application/pdf" href="{{url_for('invoice',order_id=order_id)}}">{{icon('download')}} PDF speichern</a>
+</div>
+{% for n in range(1,pages+1) %}<img class="sheet" width="1190" height="1684" alt="Rechnung {{inv.invoice_no}}, Seite {{n}}" src="{{url_for('invoice_page',order_id=order_id,number=n)}}">{% endfor %}
+</main>{% endblock %}

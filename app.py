@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 
 try:
     import psycopg
@@ -55,6 +56,7 @@ from reportlab.lib.enums import TA_CENTER
 from notifications import (
     FAMILY_MESSAGES, notify_family, public_url, send_taxi_request
 )
+import pypdfium2 as pdfium
 import ui
 
 
@@ -63,6 +65,10 @@ import ui
 # =========================================================
 
 app = Flask(__name__)
+
+# PDFium is not safe to use from two threads at once.
+PDF_LOCK = threading.Lock()
+
 ui.init_app(app)
 
 app.secret_key = os.getenv(
@@ -89,6 +95,10 @@ app.config.update(
     ).lower() == "true",
 
     SESSION_COOKIE_PATH="/",
+
+    # Stay signed in when the app is closed, for one shift without use.
+    # Longer would be risky: ward tablets are shared and show patient data.
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
 )
 
 
@@ -2850,6 +2860,7 @@ def login():
         ):
 
             session.clear()
+            session.permanent = True
 
             session["user_id"] = u[
                 "id"
@@ -5182,13 +5193,11 @@ def track(token):
 # INVOICE DOWNLOAD
 # =========================================================
 
-@app.get(
-    "/invoice/<int:order_id>"
-)
-@login_required(["admin", "dispatcher", "company"])
-def invoice(order_id):
-
-    require_order_access(order_id)
+def ready_invoice(order_id):
+    """
+    The invoice of an order with its PDF on disk, or an error response.
+    Returns (invoice, None) or (None, response).
+    """
 
     c = db()
 
@@ -5310,7 +5319,7 @@ def invoice(order_id):
                 order_id
             )
 
-            return (
+            return None, (
                 jsonify(
                     error=(
                         "Rechnung konnte nicht erstellt werden: "
@@ -5346,7 +5355,7 @@ def invoice(order_id):
         or not os.path.isfile(inv["pdf_path"])
     ):
 
-        return (
+        return None, (
             jsonify(
                 error=(
                     "Die Rechnungs-PDF konnte nicht "
@@ -5357,6 +5366,19 @@ def invoice(order_id):
         )
 
 
+    return inv, None
+
+
+@app.get("/invoice/<int:order_id>")
+@login_required(["admin", "dispatcher", "company"])
+def invoice(order_id):
+
+    require_order_access(order_id)
+    inv, error = ready_invoice(order_id)
+
+    if error:
+        return error
+
     return send_file(
         inv["pdf_path"],
         as_attachment=True,
@@ -5364,6 +5386,59 @@ def invoice(order_id):
             f"{inv['invoice_no']}.pdf"
         )
     )
+
+
+@app.get("/invoice/<int:order_id>/view")
+@login_required(["admin", "dispatcher", "company"])
+def invoice_view(order_id):
+    """
+    The invoice as a page of the app. On a phone with the app on the home
+    screen, a bare PDF has no way back.
+    """
+    require_order_access(order_id)
+    inv, error = ready_invoice(order_id)
+
+    if error:
+        return error
+
+    with PDF_LOCK:
+        pdf = pdfium.PdfDocument(inv["pdf_path"])
+        pages = len(pdf)
+        pdf.close()
+
+    return render_template(
+        "invoice_view.html",
+        order_id=order_id,
+        inv=inv,
+        pages=pages
+    )
+
+
+@app.get("/invoice/<int:order_id>/page/<int:number>.png")
+@login_required(["admin", "dispatcher", "company"])
+def invoice_page(order_id, number):
+
+    require_order_access(order_id)
+    inv, error = ready_invoice(order_id)
+
+    if error:
+        return error
+
+    out = io.BytesIO()
+
+    with PDF_LOCK:
+        pdf = pdfium.PdfDocument(inv["pdf_path"])
+        try:
+            if not 1 <= number <= len(pdf):
+                abort(404)
+            pdf[number - 1].render(scale=2).to_pil().save(out, "PNG")
+        finally:
+            pdf.close()
+
+    out.seek(0)
+    response = send_file(out, mimetype="image/png")
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 # =========================================================
