@@ -1359,6 +1359,16 @@ def init_db():
     # and one demo taxi company
     # =====================================================
 
+    # The one taxi company the platform starts with (first called Demo-Taxi).
+    if not c.execute(
+        "SELECT id FROM companies WHERE name='Taxi Bad Homburg'"
+    ).fetchone():
+        c.execute("UPDATE companies SET name='Taxi Bad Homburg' WHERE name='Demo-Taxi'")
+        c.execute(
+            "UPDATE users SET name='Taxi Bad Homburg' "
+            "WHERE role='company' AND name='Demo-Taxi'"
+        )
+
     if not c.execute("SELECT id FROM companies LIMIT 1").fetchone():
 
         def demo_user(username, password, role, name, company_id):
@@ -1381,7 +1391,7 @@ def init_db():
             ("Demo-Fahrdienst A", "transport", "firma1"),
             ("Demo-Fahrdienst B", "transport", "firma2"),
             ("Demo-Fahrdienst C", "transport", "firma3"),
-            ("Demo-Taxi", "taxi", "taxi"),
+            ("Taxi Bad Homburg", "taxi", "taxi"),
         ):
             c.execute(
                 "INSERT INTO companies(name,kind,ik,created_at) VALUES(?,?,?,?)",
