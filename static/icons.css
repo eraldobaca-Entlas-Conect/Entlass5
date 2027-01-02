@@ -154,3 +154,8 @@ td .status{white-space:normal;display:inline-block}
 .brand-name span{color:#1c9e8c;font:inherit;display:inline}
 .brandcenter .brand-name{font-size:32px}
 .ec-brand-title{text-transform:none !important;font-size:19px !important;letter-spacing:-.2px}
+
+/* facilities */
+.grid1{margin-top:20px}
+.orgform{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.orgform select{min-height:40px;font-size:15px;max-width:220px}

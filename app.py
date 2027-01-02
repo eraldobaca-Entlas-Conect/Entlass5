@@ -14,6 +14,7 @@ except Exception:
 from datetime import datetime, timedelta
 
 from flask import (
+    g,
     Flask,
     render_template,
     request,
@@ -667,6 +668,13 @@ def init_db():
       lng REAL
     );
 
+    CREATE TABLE IF NOT EXISTS organizations(
+      id INTEGER PRIMARY KEY,
+      name TEXT UNIQUE NOT NULL,
+      kind TEXT NOT NULL,
+      created_at TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS order_rejections(
       id INTEGER PRIMARY KEY,
       order_id INTEGER NOT NULL,
@@ -815,6 +823,14 @@ def init_db():
     ]
 
 
+    for table in ("users", "orders"):
+
+        try:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN org_id INTEGER")
+        except Exception:
+            pass
+
+
     for col in ("status", "error"):
 
         try:
@@ -944,6 +960,39 @@ def init_db():
                 u[2],
                 u[3]
             )
+        )
+
+
+    # =====================================================
+    # FIRST START WITH FACILITIES: demo clinic and nursing home,
+    # existing orders go to the facility of the user who created them
+    # =====================================================
+
+    if not c.execute("SELECT id FROM organizations LIMIT 1").fetchone():
+
+        for name, kind, username in (
+            ("Demo-Klinik", "Krankenhaus", "station"),
+            ("Demo-Pflegeheim", "Pflegeheim", "pflege"),
+        ):
+            c.execute(
+                "INSERT INTO organizations(name,kind,created_at) VALUES(?,?,?)",
+                (name, kind, datetime.utcnow().isoformat())
+            )
+            c.execute(
+                """
+                UPDATE users
+                SET org_id=(SELECT id FROM organizations WHERE name=?)
+                WHERE username=? AND role='hospital' AND org_id IS NULL
+                """,
+                (name, username)
+            )
+
+        c.execute(
+            """
+            UPDATE orders
+            SET org_id=(SELECT u.org_id FROM users u WHERE u.id=orders.created_by)
+            WHERE org_id IS NULL
+            """
         )
 
 
@@ -1131,6 +1180,77 @@ def init_db():
 
 
 # =========================================================
+# WHO MAY SEE WHICH ORDER
+# =========================================================
+
+def current_user():
+    """
+    The signed-in user as stored in the database right now, or None.
+
+    Read on every request (not from the cookie), so that deactivating a
+    user or moving them to another facility takes effect immediately.
+    """
+    if "user" not in g:
+        g.user = None
+        if session.get("user_id"):
+            c = db()
+            g.user = c.execute(
+                """
+                SELECT u.id, u.role, u.name, u.org_id, o.name org_name
+                FROM users u
+                LEFT JOIN organizations o ON o.id=u.org_id
+                WHERE u.id=? AND u.active=1
+                """,
+                (session["user_id"],)
+            ).fetchone()
+            c.close()
+    return g.user
+
+
+def order_scope(alias="orders"):
+    """
+    SQL condition and parameters for the orders the current user may see.
+    EVERY query that shows orders to a user must use it.
+
+    admin, dispatcher  all orders
+    hospital           orders of the own facility; a user without a
+                       facility sees only orders they created
+    driver             orders assigned to this driver
+    anyone else        nothing
+    """
+    u = current_user()
+
+    if u and u["role"] in ("admin", "dispatcher"):
+        return "1=1", []
+
+    if u and u["role"] == "hospital":
+        if u["org_id"]:
+            return f"{alias}.org_id=?", [u["org_id"]]
+        return f"({alias}.org_id IS NULL AND {alias}.created_by=?)", [u["id"]]
+
+    if u and u["role"] == "driver":
+        return (
+            f"{alias}.driver_id IN (SELECT id FROM drivers WHERE user_id=?)",
+            [u["id"]]
+        )
+
+    return "1=0", []
+
+
+def require_order_access(order_id):
+    """404 for foreign orders, so their existence is not revealed either."""
+    scope, params = order_scope()
+    c = db()
+    found = c.execute(
+        f"SELECT id FROM orders WHERE id=? AND {scope}",
+        [order_id] + params
+    ).fetchone()
+    c.close()
+    if not found:
+        abort(404)
+
+
+# =========================================================
 # LOGIN REQUIRED
 # =========================================================
 
@@ -1148,9 +1268,11 @@ def login_required(
             **kw
         ):
 
-            if not session.get(
-                "user_id"
-            ):
+            user = current_user()
+
+            if not user:
+
+                session.clear()
 
                 return redirect(
                     url_for("login")
@@ -1160,7 +1282,7 @@ def login_required(
             if (
                 roles
                 and
-                session.get("role")
+                user["role"]
                 not in roles
             ):
 
@@ -2483,16 +2605,18 @@ def dashboard():
     c = db()
 
     stats = {}
+
+    scope, scope_params = order_scope("o")
     for status in STATUS:
         row = c.execute(
-            """SELECT COUNT(*) AS n FROM orders WHERE status=?""",
-            (status,)
+            f"SELECT COUNT(*) AS n FROM orders o WHERE o.status=? AND {scope}",
+            [status] + scope_params
         ).fetchone()
         stats[status] = row["n"] if row else 0
 
     stats["today"] = c.execute(
-        """SELECT COUNT(*) AS n FROM orders WHERE date=?""",
-        (datetime.now().strftime("%Y-%m-%d"),)
+        f"SELECT COUNT(*) AS n FROM orders o WHERE o.date=? AND {scope}",
+        [datetime.now().strftime("%Y-%m-%d")] + scope_params
     ).fetchone()["n"]
     stats["open"] = sum(
         stats.get(x, 0) for x in (
@@ -2506,31 +2630,40 @@ def dashboard():
     stats["completed"] = stats.get("COMPLETED", 0)
 
     recent = c.execute(
-        """SELECT o.*, d.name driver_name
+        f"""SELECT o.*, d.name driver_name, org.name org_name
            FROM orders o LEFT JOIN drivers d ON d.id=o.driver_id
-           ORDER BY o.id DESC LIMIT 100"""
+           LEFT JOIN organizations org ON org.id=o.org_id
+           WHERE {scope}
+           ORDER BY o.id DESC LIMIT 100""",
+        scope_params
     ).fetchall()
+
+    # Driver list and invoices are for the transport service only.
+    staff = current_user()["role"] in ("admin", "dispatcher")
 
     drivers = c.execute(
-        """SELECT * FROM drivers ORDER BY name"""
-    ).fetchall()
+        "SELECT * FROM drivers ORDER BY name"
+    ).fetchall() if staff else []
 
     alerts = c.execute(
-        """SELECT o.id,o.order_no,o.status,o.pickup,o.destination,o.transport_type
+        f"""SELECT o.id,o.order_no,o.status,o.pickup,o.destination,o.transport_type
            FROM orders o
-           WHERE o.status IN ('PROBLEM','NEW')
-           ORDER BY o.id DESC LIMIT 50"""
+           WHERE o.status IN ('PROBLEM','NEW') AND {scope}
+           ORDER BY o.id DESC LIMIT 50""",
+        scope_params
     ).fetchall()
 
     invoices = c.execute(
-        """SELECT * FROM invoices ORDER BY id DESC LIMIT 50"""
-    ).fetchall()
+        "SELECT * FROM invoices ORDER BY id DESC LIMIT 50"
+    ).fetchall() if staff else []
 
     c.close()
 
     return render_template(
         "dashboard.html",
         stats=stats,
+        staff=staff,
+        org_name=current_user()["org_name"],
         orders=recent,
         drivers=drivers,
         alerts=alerts,
@@ -2594,11 +2727,22 @@ def next_order_no(c, transport_type, date):
 ])
 def new_order():
 
+    user = current_user()
+
     if request.method == "GET":
+
+        # The transport service can enter orders on behalf of a facility.
+        orgs = []
+        if user["role"] in ("admin", "dispatcher"):
+            c = db()
+            orgs = c.execute("SELECT * FROM organizations ORDER BY name").fetchall()
+            c.close()
 
         return render_template(
             "new_order.html",
-            today=datetime.now().strftime("%Y-%m-%d")
+            today=datetime.now().strftime("%Y-%m-%d"),
+            orgs=orgs,
+            own_org=user["org_name"]
         )
 
 
@@ -2611,6 +2755,17 @@ def new_order():
     # =====================================================
     # ORDER NUMBER
     # =====================================================
+
+    # A facility always orders for itself; the form field is ignored then.
+    org_id = user["org_id"]
+
+    if user["role"] in ("admin", "dispatcher"):
+        chosen = c.execute(
+            "SELECT id FROM organizations WHERE id=?",
+            (data.get("org_id", type=int),)
+        ).fetchone()
+        org_id = chosen["id"] if chosen else None
+
 
     order_no = next_order_no(
         c,
@@ -2655,12 +2810,13 @@ def new_order():
             treatment_facility,
             distance_km,
             copay_cents,
-            family_email
+            family_email,
+            org_id
         )
         VALUES(
             ?,?,?,?,?,?,?,?,?,?,
             ?,?,?,?,?,?,?,?,?,?,
-            ?,?,?
+            ?,?,?,?
         )
         """,
         (
@@ -2761,7 +2917,9 @@ def new_order():
             data.get(
                 "family_email",
                 ""
-            ).strip()
+            ).strip(),
+
+            org_id
         )
     )
 
@@ -2855,6 +3013,8 @@ def order_detail(
     order_id
 ):
 
+    require_order_access(order_id)
+
     c = db()
 
 
@@ -2863,10 +3023,13 @@ def order_detail(
         SELECT
             o.*,
             d.name driver_name,
-            d.phone driver_phone
+            d.phone driver_phone,
+            org.name org_name
         FROM orders o
         LEFT JOIN drivers d
             ON d.id=o.driver_id
+        LEFT JOIN organizations org
+            ON org.id=o.org_id
         WHERE o.id=?
         """,
         (
@@ -2921,6 +3084,8 @@ def order_detail(
 @login_required(["admin", "dispatcher", "hospital"])
 def resend_family_email(order_id):
 
+    require_order_access(order_id)
+
     c = db()
 
     order = c.execute(
@@ -2962,6 +3127,8 @@ def offer_order(
     order_id
 ):
 
+    require_order_access(order_id)
+
     # Use the same dispatch logic as the API, so that the offer is always
     # assigned to a concrete driver. Setting only status='OFFERED' left
     # driver_id empty and the order never appeared in the driver view.
@@ -2988,6 +3155,8 @@ def offer_order(
 @app.get("/orders/<int:order_id>/dispatch")
 @login_required(["admin", "dispatcher", "hospital"])
 def dispatch(order_id):
+
+    require_order_access(order_id)
     c = db()
     order = c.execute(
         """SELECT * FROM orders WHERE id=?""", (order_id,)
@@ -3158,6 +3327,8 @@ def _dispatch_order(order_id, requested_driver_id=None):
 @app.post("/api/dispatch/<int:order_id>")
 @login_required(["admin", "dispatcher", "hospital"])
 def api_dispatch(order_id):
+    require_order_access(order_id)
+
     payload = request.get_json(silent=True) or {}
     driver_id = payload.get("driver_id")
     try:
@@ -4031,9 +4202,7 @@ def reports():
     c = db()
 
 
-    role = session[
-        "role"
-    ]
+    role = current_user()["role"]
 
 
     driver_filter = request.args.get(
@@ -4072,6 +4241,11 @@ def reports():
     ).fetchall()
 
 
+    # Working hours of drivers are not shown to facilities.
+    if role == "hospital":
+        driver_filter = None
+        drivers = []
+
     logs_sql = (
         "SELECT "
         "sl.*, "
@@ -4080,7 +4254,7 @@ def reports():
         "FROM shift_logs sl "
         "JOIN drivers d "
         "ON d.id=sl.driver_id "
-        "WHERE 1=1"
+        + ("WHERE 1=0" if role == "hospital" else "WHERE 1=1")
     )
 
 
@@ -4197,19 +4371,12 @@ def reports():
         )
 
 
-    where = ""
-    p2 = []
-
+    scope, p2 = order_scope()
+    where = f" WHERE {scope}"
 
     if driver_filter:
-
-        where = (
-            " WHERE driver_id=?"
-        )
-
-        p2 = [
-            driver_filter
-        ]
+        where += " AND driver_id=?"
+        p2 = p2 + [driver_filter]
 
 
     order_stats = c.execute(
@@ -4321,6 +4488,8 @@ def track(token):
     "dispatcher"
 ])
 def invoice(order_id):
+
+    require_order_access(order_id)
 
     c = db()
 
@@ -4559,13 +4728,15 @@ def driver_reject(order_id):
 # =========================================================
 
 USER_ROLES = {
-    "hospital": "Krankenhaus / Station",
+    "hospital": "Krankenhaus / Pflegeheim",
     "dispatcher": "Dispatcher",
     "driver": "Fahrer",
     "admin": "Admin",
 }
 
 CAPABILITIES = ("sitzend", "rollstuhl", "liege")
+
+ORG_KINDS = ("Krankenhaus", "Pflegeheim", "Praxis", "Sonstige")
 
 
 @app.route("/users", methods=["GET", "POST"])
@@ -4582,6 +4753,10 @@ def users():
         role = request.form.get("role", "")
         capability = request.form.get("capability", "")
         phone = request.form.get("phone", "").strip()
+        org = c.execute(
+            "SELECT id FROM organizations WHERE id=?",
+            (request.form.get("org_id", type=int),)
+        ).fetchone()
 
         error = None
 
@@ -4593,6 +4768,8 @@ def users():
             error = "Das Passwort muss mindestens 8 Zeichen haben."
         elif role == "driver" and capability not in CAPABILITIES:
             error = "Bitte die Transportart des Fahrers wählen."
+        elif role == "hospital" and not org:
+            error = "Bitte die Einrichtung wählen."
         elif c.execute(
             "SELECT id FROM users WHERE username=?",
             (username,)
@@ -4603,8 +4780,11 @@ def users():
             flash(error)
         else:
             c.execute(
-                "INSERT INTO users(username,password_hash,role,name,active) VALUES(?,?,?,?,1)",
-                (username, generate_password_hash(password), role, name)
+                "INSERT INTO users(username,password_hash,role,name,active,org_id) VALUES(?,?,?,?,1,?)",
+                (
+                    username, generate_password_hash(password), role, name,
+                    org["id"] if role == "hospital" else None
+                )
             )
 
             if role == "driver":
@@ -4631,10 +4811,20 @@ def users():
 
     rows = c.execute(
         """
-        SELECT u.id, u.username, u.name, u.role, u.active, d.capability
+        SELECT u.id, u.username, u.name, u.role, u.active, u.org_id, d.capability
         FROM users u
         LEFT JOIN drivers d ON d.user_id=u.id
         ORDER BY u.role, u.name
+        """
+    ).fetchall()
+
+    orgs = c.execute(
+        """
+        SELECT o.*,
+            (SELECT COUNT(*) FROM users u WHERE u.org_id=o.id) user_count,
+            (SELECT COUNT(*) FROM orders x WHERE x.org_id=o.id) order_count
+        FROM organizations o
+        ORDER BY o.name
         """
     ).fetchall()
 
@@ -4643,9 +4833,75 @@ def users():
     return render_template(
         "users.html",
         users=rows,
+        orgs=orgs,
+        org_kinds=ORG_KINDS,
         roles=USER_ROLES,
         capabilities=CAPABILITIES
     )
+
+
+@app.post("/organizations")
+@login_required(["admin"])
+def organization_create():
+
+    name = request.form.get("name", "").strip()
+    kind = request.form.get("kind", "")
+
+    c = db()
+
+    if not name or kind not in ORG_KINDS:
+        flash("Bitte Name und Art der Einrichtung angeben.")
+    elif c.execute(
+        "SELECT id FROM organizations WHERE LOWER(name)=?",
+        (name.lower(),)
+    ).fetchone():
+        flash("Diese Einrichtung gibt es bereits.")
+    else:
+        c.execute(
+            "INSERT INTO organizations(name,kind,created_at) VALUES(?,?,?)",
+            (name, kind, _utc_now_iso())
+        )
+        c.commit()
+        flash(f"Einrichtung {name} wurde angelegt.")
+
+    c.close()
+    return redirect(url_for("users"))
+
+
+@app.post("/users/<int:user_id>/organization")
+@login_required(["admin"])
+def user_organization(user_id):
+
+    c = db()
+
+    u = c.execute(
+        "SELECT * FROM users WHERE id=? AND role='hospital'",
+        (user_id,)
+    ).fetchone()
+
+    org = c.execute(
+        "SELECT * FROM organizations WHERE id=?",
+        (request.form.get("org_id", type=int),)
+    ).fetchone()
+
+    if not u or not org:
+        c.close()
+        abort(404)
+
+    c.execute("UPDATE users SET org_id=? WHERE id=?", (org["id"], user_id))
+
+    # Orders of a former facility stay there. Orders entered while the user
+    # had no facility move along, otherwise nobody there could see them.
+    c.execute(
+        "UPDATE orders SET org_id=? WHERE org_id IS NULL AND created_by=?",
+        (org["id"], user_id)
+    )
+
+    c.commit()
+    c.close()
+
+    flash(f"{u['username']} gehört jetzt zu {org['name']}.")
+    return redirect(url_for("users"))
 
 
 @app.post("/users/<int:user_id>/toggle")
@@ -4752,9 +5008,10 @@ def trips_csv():
     driver_id = request.args.get("driver_id", type=int)
     c = db()
     sql = """
-        SELECT o.*, d.name driver_name
+        SELECT o.*, d.name driver_name, org.name org_name
         FROM orders o
         JOIN drivers d ON d.id=o.driver_id
+        LEFT JOIN organizations org ON org.id=o.org_id
     """
     params = ()
     if driver_id:
@@ -4765,11 +5022,12 @@ def trips_csv():
     return _csv_response(
         "MobiVita-Fahrten.csv",
         ["Fahrer", "Auftrag", "Datum", "Uhrzeit", "Abholung", "Ziel",
-         "Transportart", "Kilometer", "Status"],
+         "Transportart", "Kilometer", "Status", "Einrichtung"],
         [
             [r["driver_name"], r["order_no"], r["date"], r["pickup_time"],
              r["pickup"], r["destination"], r["transport_type"],
-             str(r["distance_km"] or 0).replace(".", ","), r["status"]]
+             str(r["distance_km"] or 0).replace(".", ","), r["status"],
+             r["org_name"]]
             for r in rows
         ]
     )
@@ -4787,9 +5045,11 @@ def api_orders():
 
     c = db()
 
+    scope, scope_params = order_scope()
+
 
     rows = c.execute(
-        """
+        f"""
         SELECT
             order_no,
             status,
@@ -4800,9 +5060,11 @@ def api_orders():
             pickup_time,
             driver_id
         FROM orders
+        WHERE {scope}
         ORDER BY id DESC
         LIMIT 100
-        """
+        """,
+        scope_params
     ).fetchall()
 
 

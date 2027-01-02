@@ -1,7 +1,13 @@
 {% extends "base.html" %}{% block content %}
 <main class="page">
-<div class="titlebar"><div><span class="eyebrow">MobiVita</span><h1>Benutzer</h1><p>Konten für Stationen, Dispatcher und Fahrer anlegen oder deaktivieren.</p></div></div>
+<div class="titlebar"><div><span class="eyebrow">MobiVita</span><h1>Benutzer</h1><p>Einrichtungen und Konten verwalten. Jede Einrichtung sieht nur ihre eigenen Aufträge.</p></div></div>
 {% for m in get_flashed_messages() %}<section class="card" role="alert"><b>{{ m }}</b></section>{% endfor %}
+<section class="card"><div class="sectionhead"><h2>{{icon('building-2')}} Einrichtungen</h2><span class="tag">{{ orgs|length }}</span></div>
+{% for o in orgs %}<div class="offer"><div><b>{{o.name}}</b><p>{{o.kind}} · {{o.user_count}} Benutzer · {{o.order_count}} Aufträge</p></div></div>{% else %}<p class="empty">Noch keine Einrichtung.</p>{% endfor %}
+<form method="post" action="{{url_for('organization_create')}}"><div class="quickgrid">
+<label>Name der Einrichtung<input name="name" required></label>
+<label>Art<select name="kind">{% for k in org_kinds %}<option>{{k}}</option>{% endfor %}</select></label>
+</div><button class="button" type="submit">{{icon('circle-plus')}} Einrichtung anlegen</button></form></section>
 <section class="card"><div class="sectionhead"><h2>{{icon('user-plus')}} Neuer Benutzer</h2></div>
 <form method="post">
 <div class="quickgrid">
@@ -9,10 +15,11 @@
 <label>Benutzername<input name="username" autocapitalize="none" autocomplete="off" required></label>
 <label>Passwort (mind. 8 Zeichen)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
 <label>Rolle<select name="role">{% for k,v in roles.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select></label>
+<label>Einrichtung (Krankenhaus / Pflegeheim)<select name="org_id"><option value="">—</option>{% for o in orgs %}<option value="{{o.id}}">{{o.name}}</option>{% endfor %}</select></label>
 <label>Transportart (nur Fahrer)<select name="capability"><option value="">—</option>{% for x in capabilities %}<option value="{{x}}">{{x|capitalize}}</option>{% endfor %}</select></label>
 <label>Telefon (nur Fahrer)<input name="phone" type="tel"></label>
 </div>
 <button class="button" type="submit">{{icon('user-plus')}} Benutzer anlegen</button>
 </form></section>
-<section class="card" style="margin-top:20px"><div class="sectionhead"><h2>{{icon('users')}} Alle Benutzer</h2><span class="tag">{{ users|length }}</span></div><div class="tablewrap"><table><tr><th>Name</th><th>Rolle</th><th>Status</th><th></th></tr>{% for u in users %}<tr><td><b>{{u.name}}</b><small>{{u.username}}</small></td><td>{{roles.get(u.role,u.role)}}{% if u.capability %}<small>{{transport_icon(u.capability)}} {{u.capability|capitalize}}</small>{% endif %}</td><td>{{ 'Aktiv' if u.active else 'Deaktiviert' }}</td><td><form method="post" action="{{url_for('user_toggle',user_id=u.id)}}"><button class="button secondary" type="submit">{{ icon('user-x' if u.active else 'user-check') }} {{ 'Deaktivieren' if u.active else 'Aktivieren' }}</button></form></td></tr>{% endfor %}</table></div></section>
+<section class="card" style="margin-top:20px"><div class="sectionhead"><h2>{{icon('users')}} Alle Benutzer</h2><span class="tag">{{ users|length }}</span></div><div class="tablewrap"><table><tr><th>Name</th><th>Rolle</th><th>Status</th><th></th></tr>{% for u in users %}<tr><td><b>{{u.name}}</b><small>{{u.username}}</small></td><td>{{roles.get(u.role,u.role)}}{% if u.capability %}<small>{{transport_icon(u.capability)}} {{u.capability|capitalize}}</small>{% endif %}{% if u.role=='hospital' %}<form class="orgform" method="post" action="{{url_for('user_organization',user_id=u.id)}}"><select name="org_id" aria-label="Einrichtung von {{u.name}}" required><option value="" {{'selected' if not u.org_id}}>Keine Einrichtung</option>{% for o in orgs %}<option value="{{o.id}}" {{'selected' if u.org_id==o.id}}>{{o.name}}</option>{% endfor %}</select><button class="button secondary" type="submit">{{icon('check')}} Speichern</button></form>{% endif %}</td><td>{{ 'Aktiv' if u.active else 'Deaktiviert' }}</td><td><form method="post" action="{{url_for('user_toggle',user_id=u.id)}}"><button class="button secondary" type="submit">{{ icon('user-x' if u.active else 'user-check') }} {{ 'Deaktivieren' if u.active else 'Aktivieren' }}</button></form></td></tr>{% endfor %}</table></div></section>
 </main>{% endblock %}

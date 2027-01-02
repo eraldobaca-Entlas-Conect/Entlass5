@@ -287,6 +287,8 @@
         Aufträge
       </a>
 
+      {% if session_role in ['admin','dispatcher'] %}
+
       <a href="{{url_for('dashboard')}}#fahrer">
         <span class="ico">{{ icon('ambulance') }}</span>
         Fahrer
@@ -296,6 +298,8 @@
         <span class="ico">{{ icon('receipt-text') }}</span>
         Rechnungen
       </a>
+
+      {% endif %}
 
       {% endif %}
 
