@@ -19,6 +19,9 @@
 <label>Adresse<input name="address" value="{{co.address or ''}}"></label>
 <label>Telefon<input name="phone" type="tel" value="{{co.phone or ''}}"></label>
 <label>E-Mail<input name="email" type="email" value="{{co.email or ''}}"></label>
+<label>Steuernummer / USt-IdNr.<input name="tax_no" value="{{co.tax_no or ''}}"></label>
+<label>Umsatzsteuer bei Privatfahrten<select name="vat_rate">{% for k,l in [('','Noch nicht festgelegt'),('7','7 %'),('19','19 %'),('0','Steuerfrei')] %}<option value="{{k}}" {{'selected' if (co.vat_rate or '')==k}}>{{l}}</option>{% endfor %}</select></label>
+<label>Bankverbindung für Rechnungen<input name="bank" value="{{co.bank or ''}}" placeholder="IBAN, Bank"></label>
 <label>Status<select name="active"><option value="1">Aktiv</option><option value="0" {{'selected' if not co.active}}>Pausiert, bekommt keine Aufträge</option></select></label>
 </div>{% if co.kind=='taxi' %}<p class="muted">Mit E-Mail-Adresse bekommt das Taxi jede Anfrage per E-Mail und nimmt sie über einen Link an, ohne Anmeldung.</p>{% endif %}<button class="button secondary" type="submit">{{icon('check')}} Speichern</button></form></details>{% endfor %}
 <form method="post" action="{{url_for('company_save')}}"><div class="quickgrid">

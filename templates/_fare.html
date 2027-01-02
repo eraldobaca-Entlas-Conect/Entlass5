@@ -1,0 +1,13 @@
+<div class="farebox">
+  {% for m in get_flashed_messages() %}<p role="alert">{{ m }}</p>{% endfor %}
+  <label for="fare">Was hat die Fahrt gekostet? (Euro)</label>
+  <input id="fare" name="fare" type="text" inputmode="decimal" autocomplete="off" placeholder="z. B. 45,50" pattern="[0-9]{1,4}([.,][0-9]{1,2})?" title="Zum Beispiel 45,50" required>
+  <label for="wait_minutes">Davon Wartezeit in Minuten (falls gewartet)</label>
+  <input id="wait_minutes" name="wait_minutes" type="text" inputmode="numeric" autocomplete="off" placeholder="0" pattern="[0-9]{1,3}" title="Nur Minuten, zum Beispiel 20">
+  {% if private %}
+  <div class="choice">
+    <label><input type="radio" name="pay_method" value="vor_ort" required><span>Jetzt bezahlt</span></label>
+    <label><input type="radio" name="pay_method" value="rechnung"><span>Auf Rechnung</span></label>
+  </div>
+  {% else %}<small>Die Rechnung geht an die Krankenkasse.</small>{% endif %}
+</div>

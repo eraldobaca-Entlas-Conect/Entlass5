@@ -5,5 +5,10 @@
 <a class="button secondary" href="{{url_for('dashboard')}}">{{icon('arrow-left')}} Zurück</a>
 <a class="button" data-file="{{inv.invoice_no}}.pdf" data-type="application/pdf" href="{{url_for('invoice',order_id=order_id)}}">{{icon('download')}} PDF speichern</a>
 </div>
+{% for m in get_flashed_messages() %}<section class="card" role="alert"><b>{{ m }}</b></section>{% endfor %}
+{% if private %}<section class="card"><div class="sectionhead"><h2>{{icon('wallet')}} Privatfahrt</h2><span class="status {{'completed' if inv.paid_at else 'new'}}">{{'Bezahlt' if inv.paid_at else 'Offen'}}</span></div>
+<form class="orgform" method="post" action="{{url_for('invoice_send',order_id=order_id)}}"><input name="email" type="email" value="{{order.invoice_email or ''}}" placeholder="E-Mail des Patienten" aria-label="E-Mail des Patienten" required><button class="button secondary" type="submit">{{icon('send')}} Rechnung senden</button></form>
+{% for m in mails %}<p class="with-i">{% if m.sent %}{{icon('circle-check')}} Gesendet{% else %}{{icon('triangle-alert')}} Nicht gesendet: {{m.error}}{% endif %} · {{m.created_at|zeit}}</p>{% endfor %}
+{% if not inv.paid_at %}<form method="post" action="{{url_for('invoice_paid',order_id=order_id)}}"><button class="button" type="submit">{{icon('check')}} Als bezahlt markieren</button></form>{% endif %}</section>{% endif %}
 {% for n in range(1,pages+1) %}<img class="sheet" width="1190" height="1684" alt="Rechnung {{inv.invoice_no}}, Seite {{n}}" src="{{url_for('invoice_page',order_id=order_id,number=n)}}">{% endfor %}
 </main>{% endblock %}

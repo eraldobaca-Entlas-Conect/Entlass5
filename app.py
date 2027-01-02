@@ -54,7 +54,8 @@ from reportlab.lib.styles import (
 from reportlab.lib.enums import TA_CENTER
 
 from notifications import (
-    FAMILY_MESSAGES, notify_family, public_url, send_taxi_request
+    FAMILY_MESSAGES, notify_family, public_url, send_invoice,
+    send_taxi_request
 )
 import pypdfium2 as pdfium
 import ui
@@ -1019,6 +1020,27 @@ def init_db():
     except Exception:
         pass
 
+    for table, col in (
+        # Who pays: 'kasse' or 'privat'
+        ("orders", "pay_type"),
+        ("orders", "invoice_email"),
+        ("orders", "billing_address"),
+        # Private trips: 'vor_ort' (paid in the vehicle) or 'rechnung'.
+        # Set when a fare was entered by hand; 'kasse' for a taxi that
+        # drives for a health insurer
+        ("orders", "pay_method"),
+        ("orders", "wait_minutes"),
+        ("invoices", "paid_at"),
+        ("companies", "bank"),
+        ("companies", "tax_no"),
+        ("companies", "vat_rate"),
+    ):
+
+        try:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+        except Exception:
+            pass
+
 
     for col in ("status", "error"):
 
@@ -1751,6 +1773,42 @@ def tariff_for(order):
 # MAKE INVOICE
 # =========================================================
 
+def _private_invoice_notes(order, gross):
+    """VAT and payment text of a private invoice."""
+    c = db()
+    co = c.execute(
+        "SELECT * FROM companies WHERE id=?",
+        (order["company_id"] or 0,)
+    ).fetchone()
+    c.close()
+
+    rate = co["vat_rate"] if co else None
+
+    if rate in ("7", "19"):
+        vat = gross - gross / (1 + int(rate) / 100)
+        vat_line = f"Im Betrag enthaltene Umsatzsteuer ({rate} %): {_money(vat)}"
+    elif rate == "0":
+        vat_line = "Umsatzsteuerfreie Leistung."
+    else:
+        vat_line = "Umsatzsteuersatz: vom Fahrdienst noch nicht hinterlegt."
+
+    if order["pay_method"] == "vor_ort":
+        pay_line = "Der Betrag wurde im Fahrzeug bezahlt. Vielen Dank."
+    else:
+        bank = co["bank"] if co else None
+        pay_line = (
+            "Bitte überweisen Sie den Betrag innerhalb von 14 Tagen unter Angabe "
+            "der Rechnungsnummer. Bankverbindung: "
+            + escape(bank or "vom Fahrdienst noch nicht hinterlegt")
+        )
+
+    return vat_line, pay_line
+
+
+def _money(value):
+    return f"{value:.2f}".replace(".", ",") + " €"
+
+
 def _invoice_provider(order):
     """The company that drove issues the invoice, with its own IK."""
     co = None
@@ -1769,7 +1827,10 @@ def _invoice_provider(order):
     lines = [co["name"]]
     if co["address"]:
         lines.append(co["address"])
-    lines.append("IK: " + (co["ik"] or "fehlt"))
+    if is_private(order):
+        lines.append("Steuernummer: " + (co["tax_no"] or "noch nicht hinterlegt"))
+    else:
+        lines.append("IK: " + (co["ik"] or "fehlt"))
 
     return "<br/>".join(escape(x) for x in lines)
 
@@ -1827,6 +1888,27 @@ def make_invoice(order):
         gross - copay
     )
 
+
+    private = is_private(order)
+
+    if private:
+        # The driver entered the fare; there is no tariff and no co-payment.
+        gross = payer_amount = order["price_cents"] / 100
+        copay = 0
+    elif order["pay_method"]:
+        # Taxi for a health insurer: fare as entered, co-payment as usual.
+        gross = order["price_cents"] / 100
+        copay = min(gross, max(5.00, min(10.00, gross * 0.10)))
+        payer_amount = max(0, gross - copay)
+
+    # A rebuilt PDF keeps the date of the invoice.
+    c = db()
+    known = c.execute(
+        "SELECT created_at FROM invoices WHERE order_id=? ORDER BY id DESC LIMIT 1",
+        (order["id"],)
+    ).fetchone()
+    c.close()
+    created_at = (known and known["created_at"]) or datetime.utcnow().isoformat()
 
     # =====================================================
     # PDF
@@ -1901,9 +1983,9 @@ def make_invoice(order):
                 ),
 
                 Paragraph(
-                    "<b>KOSTENTRÄGERRECHNUNG</b><br/>"
+                    f"<b>{'RECHNUNG' if private else 'KOSTENTRÄGERRECHNUNG'}</b><br/>"
                     "<font size='9'>"
-                    "Patiententransport · Demo"
+                    f"{'Privatfahrt' if private else 'Patiententransport'} · Demo"
                     "</font>",
                     styles["Normal"]
                 )
@@ -1971,7 +2053,7 @@ def make_invoice(order):
 
         Paragraph(
             f"<b>Rechnungsdatum:</b> "
-            f"{datetime.now():%d.%m.%Y}",
+            f"{datetime.fromisoformat(created_at):%d.%m.%Y}",
             styles["Normal"]
         ),
 
@@ -2002,7 +2084,7 @@ def make_invoice(order):
                 ),
 
                 Paragraph(
-                    "<b>KOSTENTRÄGER</b>",
+                    f"<b>{'RECHNUNG AN' if private else 'KOSTENTRÄGER'}</b>",
                     styles["Normal"]
                 )
             ],
@@ -2014,9 +2096,17 @@ def make_invoice(order):
                 ),
 
                 Paragraph(
-                    f"{order['payer'] or 'Krankenkasse'}"
-                    "<br/>"
-                    "Abrechnung Krankenbeförderung",
+                    (
+                        "<br/>".join(
+                            escape(x) for x in (
+                                order["patient_name"],
+                                order["billing_address"]
+                            ) if x
+                        )
+                        if private else
+                        escape(order["payer"] or "Krankenkasse")
+                        + "<br/>Abrechnung Krankenbeförderung"
+                    ),
                     styles["Normal"]
                 )
             ]
@@ -2140,10 +2230,10 @@ def make_invoice(order):
             ],
 
             [
-                "Versicherungs-Nr.",
-                order["insurance_no"] or "—",
-                "Genehmigung",
-                order["approval"] or "—"
+                "Bezahlung" if private else "Versicherungs-Nr.",
+                "Privat" if private else order["insurance_no"] or "—",
+                "" if private else "Genehmigung",
+                "" if private else order["approval"] or "—"
             ]
 
         ],
@@ -2266,8 +2356,8 @@ def make_invoice(order):
             "1",
             tariff["label"],
             "1",
-            f"{tariff['base']:.2f} €",
-            f"{tariff['base']:.2f} €"
+            _money(tariff["base"]),
+            _money(tariff["base"])
         ],
 
         [
@@ -2277,14 +2367,28 @@ def make_invoice(order):
                 f"({tariff['km']:.1f} km)"
             ),
             f"{tariff['km']:.1f}",
-            f"{tariff['km_price']:.2f} €",
+            _money(tariff["km_price"]),
             (
-                f"{tariff['km_price'] * tariff['km']:.2f} €"
+                _money(tariff["km_price"] * tariff["km"])
             )
         ]
 
     ]
 
+
+    if order["pay_method"]:
+        wait = order["wait_minutes"]
+        positions[1:] = [[
+            "1",
+            (
+                f"{'Privatfahrt' if private else 'Krankenfahrt'} "
+                f"{order['transport_type']}"
+                f"{f', inklusive {wait} Min. Wartezeit' if wait else ''}"
+            ),
+            "1",
+            _money(gross),
+            _money(gross)
+        ]]
 
     pos = Table(
         positions,
@@ -2387,22 +2491,24 @@ def make_invoice(order):
     # TOTALS
     # =====================================================
 
+    vat_line, pay_line = _private_invoice_notes(order, gross) if private else ("", "")
+
     totals = Table(
-        [
+        [["Rechnungsbetrag", _money(gross)]] if private else [
 
             [
                 "Gesamt-Brutto",
-                f"{gross:.2f} €"
+                _money(gross)
             ],
 
             [
                 "Zuzahlung Versicherter",
-                f"- {copay:.2f} €"
+                f"- {_money(copay)}"
             ],
 
             [
                 "Rechnungsbetrag Kostenträger",
-                f"{payer_amount:.2f} €"
+                _money(payer_amount)
             ]
 
         ],
@@ -2441,15 +2547,15 @@ def make_invoice(order):
 
             (
                 "BACKGROUND",
-                (0, 2),
-                (-1, 2),
+                (0, -1),
+                (-1, -1),
                 pale
             ),
 
             (
                 "FONTNAME",
-                (0, 2),
-                (-1, 2),
+                (0, -1),
+                (-1, -1),
                 "Helvetica-Bold"
             ),
 
@@ -2493,6 +2599,8 @@ def make_invoice(order):
 
     story.append(
         Paragraph(
+            vat_line if private else
+            "<b>Fahrpreis:</b> vom Taxi nach der Fahrt eingetragen." if order["pay_method"] else
             f"<b>Tarifgrundlage:</b> "
             f"{tariff['basis']}. "
             "Die konkrete Vergütung ist vor "
@@ -2514,6 +2622,7 @@ def make_invoice(order):
 
     story.append(
         Paragraph(
+            pay_line if private else
             "Zuzahlung: grundsätzlich 10 % je Fahrt, "
             "mindestens 5,00 € und höchstens 10,00 €, "
             "soweit keine Befreiung bzw. gesetzliche "
@@ -2536,7 +2645,7 @@ def make_invoice(order):
             "<b>DEMO-DOKUMENT</b> – Diese Rechnung dient "
             "ausschließlich der Funktionsdemonstration "
             "von MobiVita und ist keine echte "
-            "Abrechnung mit einer Krankenkasse.",
+            f"{'Rechnung' if private else 'Abrechnung mit einer Krankenkasse'}.",
             styles["Normal"]
         )
     )
@@ -2605,8 +2714,7 @@ def make_invoice(order):
                     payer_amount * 100
                 ),
                 path,
-                datetime.utcnow()
-                .isoformat(),
+                created_at,
                 existing_invoice["id"]
             )
         )
@@ -2640,8 +2748,7 @@ def make_invoice(order):
                     payer_amount * 100
                 ),
                 path,
-                datetime.utcnow()
-                .isoformat()
+                created_at
             )
         )
 
@@ -2979,7 +3086,7 @@ def dashboard():
     stats["completed"] = stats.get("COMPLETED", 0)
 
     recent = c.execute(
-        f"""SELECT o.*, d.name driver_name, org.name org_name, co.name company_name
+        f"""SELECT o.*, d.name driver_name, org.name org_name, co.name company_name, co.kind company_kind
            FROM orders o LEFT JOIN drivers d ON d.id=o.driver_id
            LEFT JOIN organizations org ON org.id=o.org_id
            LEFT JOIN companies co ON co.id=o.company_id
@@ -3007,7 +3114,7 @@ def dashboard():
     ).fetchall()
 
     invoices = c.execute(
-        f"""SELECT i.* FROM invoices i JOIN orders o ON o.id=i.order_id
+        f"""SELECT i.*, o.pay_type FROM invoices i JOIN orders o ON o.id=i.order_id
             WHERE {scope} ORDER BY i.id DESC LIMIT 50""",
         scope_params
     ).fetchall() if staff else []
@@ -3075,14 +3182,20 @@ def next_order_no(c, transport_type, date):
 # Suggestions only, every other name can be typed as well.
 PAYERS = (
     "AOK Hessen", "Techniker Krankenkasse", "BARMER", "DAK-Gesundheit",
-    "IKK classic", "KKH", "hkk", "Knappschaft", "SVLFG", "Selbstzahler",
+    "IKK classic", "KKH", "hkk", "Knappschaft", "SVLFG",
 )
 
 PATIENT_FIELDS = (
     "patient_name", "patient_ref", "insurance_no", "payer",
     "transport_type", "needs_help", "pickup", "destination",
     "treatment_facility", "distance_km", "family_email",
+    "pay_type", "invoice_email", "billing_address",
 )
+
+
+def is_private(order):
+    """The patient pays himself, for example to the airport or to a shop."""
+    return order["pay_type"] == "privat"
 
 
 def order_form_defaults(user):
@@ -3094,6 +3207,7 @@ def order_form_defaults(user):
     values = {
         "transport_type": "sitzend",
         "needs_help": 1,
+        "pay_type": "kasse",
         "direction": "hinfahrt",
         "date": f"{start:%Y-%m-%d}",
         "pickup_time": f"{start:%H:%M}",
@@ -3181,14 +3295,28 @@ def api_patients():
     ).fetchall()
     c.close()
 
-    seen, found = set(), []
+    found = {}
     for x in rows:
         key = (x["patient_name"].strip().lower(), x["insurance_no"] or "")
-        if key not in seen:
-            seen.add(key)
-            found.append({k: x[k] for k in PATIENT_FIELDS})
+        p = {k: x[k] for k in PATIENT_FIELDS}
+        # Who pays depends on the trip, not on the patient.
+        private = p.pop("pay_type") == "privat"
+        if private:
+            p["payer"] = ""
+            # Same name with insurance data: one entry, not two.
+            same = next((v for k, v in found.items() if k[0] == key[0]), None)
+            if same:
+                for k in ("invoice_email", "billing_address"):
+                    same[k] = same[k] or p[k]
+                continue
+        else:
+            earlier = found.pop((key[0], ""), None) if key[1] else None
+            if earlier:
+                for k in ("invoice_email", "billing_address"):
+                    p[k] = p[k] or earlier[k]
+        found.setdefault(key, p)
 
-    response = jsonify(found[:6])
+    response = jsonify(list(found.values())[:6])
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -3227,6 +3355,8 @@ def new_order():
 
 
     data = request.form
+
+    private = data.get("pay_type") == "privat"
 
 
     c = db()
@@ -3292,12 +3422,15 @@ def new_order():
             copay_cents,
             family_email,
             org_id,
-            needs_help
+            needs_help,
+            pay_type,
+            invoice_email,
+            billing_address
         )
         VALUES(
             ?,?,?,?,?,?,?,?,?,?,
             ?,?,?,?,?,?,?,?,?,?,
-            ?,?,?,?,?
+            ?,?,?,?,?,?,?,?
         )
         """,
         (
@@ -3338,20 +3471,11 @@ def new_order():
                 ""
             ).strip(),
 
-            data.get(
-                "payer",
-                ""
-            ).strip(),
+            "Privat" if private else data.get("payer", "").strip(),
 
-            data.get(
-                "insurance_no",
-                ""
-            ).strip(),
+            "" if private else data.get("insurance_no", "").strip(),
 
-            data.get(
-                "approval",
-                ""
-            ).strip(),
+            "" if private else data.get("approval", "").strip(),
 
             data.get(
                 "reason",
@@ -3406,7 +3530,11 @@ def new_order():
             0 if (
                 data.get("transport_type") == "sitzend"
                 and data.get("needs_help") == "0"
-            ) else 1
+            ) else 1,
+
+            "privat" if private else "kasse",
+            data.get("invoice_email", "").strip() if private else "",
+            data.get("billing_address", "").strip() if private else ""
         )
     )
 
@@ -3549,7 +3677,7 @@ def order_detail(
 
 
     emails = c.execute(
-        "SELECT * FROM email_log WHERE order_id=? ORDER BY id DESC LIMIT 10",
+        "SELECT * FROM email_log WHERE order_id=? AND COALESCE(status,'')<>'INVOICE' ORDER BY id DESC LIMIT 10",
         (order_id,)
     ).fetchall()
 
@@ -3914,6 +4042,10 @@ def driver():
         else None
     )
 
+    needs_fare = bool(active) and next_status == "COMPLETED" and (
+        is_private(active) or is_taxi_company(c, active["company_id"])
+    )
+
     today_count = c.execute(
         """
         SELECT COUNT(*) AS n
@@ -3936,6 +4068,7 @@ def driver():
         offers=offers,
         active=active,
         today_count=today_count,
+        needs_fare=needs_fare,
         next_status=next_status,
         offer_timeout_minutes=OFFER_TIMEOUT_MINUTES
     )
@@ -4085,6 +4218,69 @@ def driver_accept(
 # DRIVER STATUS UPDATE
 # =========================================================
 
+def is_taxi_company(c, company_id):
+    return bool(c.execute(
+        "SELECT id FROM companies WHERE id=? AND kind='taxi'",
+        (company_id or 0,)
+    ).fetchone())
+
+
+def parse_fare(text):
+    """'45,50' or '45.50 €' -> 4550 cents; None if it is not a fare."""
+    text = (text or "").replace("€", "").replace(" ", "").replace(",", ".")
+    if not re.fullmatch(r"\d{1,4}(\.\d{1,2})?", text):
+        return None
+    cents = round(float(text) * 100)
+    return cents if cents > 0 else None
+
+
+def read_fare(order):
+    """
+    Fare form of the driver and of the taxi page.
+
+    Returns (cents, method, waiting minutes) or None if something is missing.
+    A taxi has no fixed price: waiting and detours change it.
+    """
+    fare = parse_fare(request.form.get("fare"))
+    method = request.form.get("pay_method") if is_private(order) else "kasse"
+    wait = request.form.get("wait_minutes", "").strip()
+
+    if not fare or method not in ("vor_ort", "rechnung", "kasse"):
+        return None
+    if wait and not re.fullmatch(r"\d{1,3}", wait):
+        return None
+
+    return fare, method, str(int(wait)) if wait and int(wait) else ""
+
+
+def finish_trip_invoice(order_id):
+    """
+    Create the invoice from the entered fare. A private one is sent, if an
+    address is known; one for a health insurer waits for the billing.
+    """
+    c = db()
+    order = c.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+    c.close()
+
+    try:
+        inv, error = ready_invoice(order_id)
+        if not error and is_private(order) and order["invoice_email"]:
+            mail_invoice(order, inv, order["invoice_email"])
+    except Exception:
+        # The trip is finished either way; the invoice can be opened later.
+        app.logger.exception("Invoice failed for order %s", order_id)
+
+
+def mail_invoice(order, inv, recipient):
+    c = db()
+    co = c.execute(
+        "SELECT name FROM companies WHERE id=?",
+        (order["company_id"] or 0,)
+    ).fetchone()
+    c.close()
+    send_invoice(order, inv, recipient, co["name"] if co else "MobiVita")
+
+
 @app.post(
     "/driver/status/<int:order_id>"
 )
@@ -4160,6 +4356,25 @@ def driver_status(
         # Tapped twice, or the page was out of date: nothing to change,
         # the driver view shows the current step.
         return redirect(url_for("driver"))
+
+    by_hand = is_private(order) or is_taxi_company(c, order["company_id"])
+
+    if new_status == "COMPLETED" and by_hand:
+
+        entered = read_fare(order)
+
+        if not entered:
+            c.close()
+            flash("Bitte den Fahrpreis und die Bezahlung angeben.")
+            return redirect(url_for("driver"))
+
+        c.execute(
+            """
+            UPDATE orders SET price_cents=?, pay_method=?, wait_minutes=?
+            WHERE id=?
+            """,
+            (*entered, order_id)
+        )
 
 
     c.execute(
@@ -4239,6 +4454,9 @@ def driver_status(
     c.close()
 
     notify_family(updated_order, d["name"])
+
+    if new_status == "COMPLETED" and by_hand:
+        finish_trip_invoice(order_id)
 
     # Back to the driver view: that is where the next step button is.
     return redirect(url_for("driver"))
@@ -5025,7 +5243,7 @@ def taxi_offer(token):
 
         action = request.form.get("action", "")
         name = o["offer_company_name"]
-        steps, mail, redispatch = [], None, False
+        steps, mail, redispatch, billed = [], None, False, False
 
         if action == "accept" and can_accept:
             # The condition is repeated here: only one can win the order.
@@ -5075,15 +5293,26 @@ def taxi_offer(token):
             steps = [("PROBLEM", f"{name} kann die Fahrt doch nicht übernehmen.")]
 
         elif mine and action and TAXI_NEXT.get(o["status"]) == action:
-            if c.execute(
+            entered = read_fare(o) if action == "COMPLETED" else None
+
+            if action == "COMPLETED" and not entered:
+                flash("Bitte den Fahrpreis eintragen. Danach ist die Fahrt beendet.")
+
+            elif c.execute(
                 "UPDATE orders SET status=? WHERE id=? AND status=?",
                 (action, o["id"], o["status"])
             ).rowcount:
                 if action == "COMPLETED":
                     c.execute(
-                        "UPDATE orders SET completed_at=? WHERE id=?",
-                        (datetime.utcnow().isoformat(), o["id"])
+                        """
+                        UPDATE orders
+                        SET completed_at=?, price_cents=?, pay_method=?,
+                            wait_minutes=?
+                        WHERE id=?
+                        """,
+                        (datetime.utcnow().isoformat(), *entered, o["id"])
                     )
+                    billed = True
                     steps = [
                         ("ARRIVED", f"Am Ziel angekommen ({name})."),
                         ("COMPLETED", f"Fahrt beendet ({name}).")
@@ -5104,6 +5333,8 @@ def taxi_offer(token):
 
         if mail:
             notify_family({**dict(o), "status": mail}, name, taxi=True)
+        if billed:
+            finish_trip_invoice(o["id"])
         if redispatch:
             _dispatch_order(o["id"], by_hand=False)
 
@@ -5219,6 +5450,27 @@ def ready_invoice(order_id):
 
     if not o:
         abort(404)
+
+
+    c = db()
+    by_hand = is_private(o) or (
+        # Taxi trips from before the fare was asked keep their old invoice.
+        not o["invoice_no"] and is_taxi_company(c, o["company_id"])
+    )
+    c.close()
+
+    if by_hand and not (o["pay_method"] and o["price_cents"]):
+        return None, (
+            render_template(
+                "error.html",
+                text=(
+                    "Für diese Fahrt gibt es noch keine Rechnung. "
+                    "Sie entsteht, sobald der Fahrer den Fahrpreis einträgt und "
+                    "die Fahrt abschließt."
+                )
+            ),
+            404
+        )
 
 
     if not o["invoice_no"]:
@@ -5366,6 +5618,16 @@ def ready_invoice(order_id):
         )
 
 
+    if is_private(o) and o["pay_method"] == "vor_ort" and not inv["paid_at"]:
+        c = db()
+        c.execute(
+            "UPDATE invoices SET paid_at=? WHERE id=?",
+            (inv["created_at"], inv["id"])
+        )
+        c.commit()
+        inv = c.execute("SELECT * FROM invoices WHERE id=?", (inv["id"],)).fetchone()
+        c.close()
+
     return inv, None
 
 
@@ -5406,12 +5668,74 @@ def invoice_view(order_id):
         pages = len(pdf)
         pdf.close()
 
+    c = db()
+    order = c.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+    mails = c.execute(
+        """
+        SELECT * FROM email_log
+        WHERE order_id=? AND status='INVOICE'
+        ORDER BY id DESC LIMIT 5
+        """,
+        (order_id,)
+    ).fetchall()
+    c.close()
+
     return render_template(
         "invoice_view.html",
         order_id=order_id,
         inv=inv,
+        order=order,
+        private=is_private(order),
+        mails=mails,
         pages=pages
     )
+
+
+@app.post("/invoice/<int:order_id>/send")
+@login_required(["admin", "dispatcher", "company"])
+def invoice_send(order_id):
+
+    require_order_access(order_id)
+    inv, error = ready_invoice(order_id)
+    if error:
+        return error
+
+    c = db()
+    order = c.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+    recipient = request.form.get("email", "").strip()
+
+    # Health insurers need their own procedure, not an email.
+    if not is_private(order) or "@" not in recipient:
+        c.close()
+        flash("Bitte eine gültige E-Mail-Adresse angeben.")
+        return redirect(url_for("invoice_view", order_id=order_id))
+
+    c.execute("UPDATE orders SET invoice_email=? WHERE id=?", (recipient, order_id))
+    c.commit()
+    c.close()
+
+    mail_invoice(order, inv, recipient)
+    flash("Die Rechnung wird gesendet. Das Ergebnis steht gleich hier.")
+    return redirect(url_for("invoice_view", order_id=order_id))
+
+
+@app.post("/invoice/<int:order_id>/paid")
+@login_required(["admin", "dispatcher", "company"])
+def invoice_paid(order_id):
+
+    require_order_access(order_id)
+    c = db()
+    c.execute(
+        """
+        UPDATE invoices SET paid_at=?
+        WHERE order_id=? AND paid_at IS NULL
+        AND order_id IN (SELECT id FROM orders WHERE pay_type='privat')
+        """,
+        (_utc_now_iso(), order_id)
+    )
+    c.commit()
+    c.close()
+    return redirect(url_for("invoice_view", order_id=order_id))
 
 
 @app.get("/invoice/<int:order_id>/page/<int:number>.png")
@@ -5756,7 +6080,7 @@ def company_save(company_id=None):
 
     f = {
         k: request.form.get(k, "").strip()
-        for k in ("name", "kind", "ik", "address", "phone", "email")
+        for k in ("name", "kind", "ik", "address", "phone", "email", "bank", "tax_no", "vat_rate")
     }
     active = 1 if request.form.get("active", "1") == "1" else 0
 
@@ -5775,7 +6099,8 @@ def company_save(company_id=None):
         c.execute(
             """
             UPDATE companies
-            SET name=?, kind=?, ik=?, address=?, phone=?, email=?, active=?
+            SET name=?, kind=?, ik=?, address=?, phone=?, email=?,
+                bank=?, tax_no=?, vat_rate=?, active=?
             WHERE id=?
             """,
             (*f.values(), active, company_id)
@@ -5785,8 +6110,10 @@ def company_save(company_id=None):
     else:
         c.execute(
             """
-            INSERT INTO companies(name,kind,ik,address,phone,email,created_at)
-            VALUES(?,?,?,?,?,?,?)
+            INSERT INTO companies(
+                name,kind,ik,address,phone,email,bank,tax_no,vat_rate,created_at
+            )
+            VALUES(?,?,?,?,?,?,?,?,?,?)
             """,
             (*f.values(), _utc_now_iso())
         )
@@ -6014,7 +6341,7 @@ def invoices_csv():
     c = db()
     rows = c.execute(
         f"""
-        SELECT i.invoice_no, i.created_at, i.payer, i.amount_cents,
+        SELECT i.invoice_no, i.created_at, i.payer, i.amount_cents, i.paid_at,
                o.order_no, o.date, o.pickup, o.destination,
                o.transport_type, o.distance_km, co.name company_name
         FROM invoices i
@@ -6029,13 +6356,13 @@ def invoices_csv():
     return _csv_response(
         "MobiVita-Rechnungen.csv",
         ["Rechnung", "Erstellt", "Kostenträger", "Betrag EUR", "Auftrag",
-         "Datum", "Abholung", "Ziel", "Transportart", "Kilometer", "Firma"],
+         "Datum", "Abholung", "Ziel", "Transportart", "Kilometer", "Firma", "Bezahlt am"],
         [
             [r["invoice_no"], (r["created_at"] or "")[:10], r["payer"],
              _euro(r["amount_cents"]), r["order_no"], r["date"], r["pickup"],
              r["destination"], r["transport_type"],
              str(r["distance_km"] or 0).replace(".", ","),
-             r["company_name"]]
+             r["company_name"], (r["paid_at"] or "")[:10]]
             for r in rows
         ]
     )

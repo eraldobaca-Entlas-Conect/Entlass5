@@ -314,11 +314,6 @@
                     <div id="patient_list" class="suggestions" hidden></div>
                     <div id="patient_hint" class="hint" role="status"></div>
                 </div>
-
-                <div class="field">
-                    <label for="payer">Krankenkasse</label>
-                    <input id="payer" name="payer" type="text" list="payers" value="{{ v.payer or '' }}" placeholder="Auswählen oder eingeben">
-                </div>
             </div>
         </section>
 
@@ -352,6 +347,36 @@
         </section>
 
         <section class="section">
+            <fieldset class="choice">
+                <legend>Wer bezahlt? <span class="required">*</span></legend>
+                <label><input type="radio" name="pay_type" value="kasse" {{ 'checked' if v.pay_type!='privat' }}><span>{{ icon('shield-plus') }} Krankenkasse</span></label>
+                <label><input type="radio" name="pay_type" value="privat" {{ 'checked' if v.pay_type=='privat' }}><span>{{ icon('wallet') }} Privat</span></label>
+            </fieldset>
+
+            <div id="private_tip" class="tip" role="status" hidden>
+                <span>Das klingt nach einer Privatfahrt.</span>
+                <button type="button">Auf Privat umstellen</button>
+            </div>
+
+            <div class="field" data-pay="kasse">
+                <label for="payer">Welche Krankenkasse?</label>
+                <input id="payer" name="payer" type="text" list="payers" value="{{ v.payer if v.payer and v.payer!='Privat' else '' }}" placeholder="Auswählen oder eingeben">
+                <div class="hint">Nur mit ärztlicher Verordnung. Einkauf, Flughafen oder Besuche zahlt der Patient selbst.</div>
+            </div>
+
+            <div class="grid" data-pay="privat" hidden>
+                <div class="field">
+                    <label for="invoice_email">E-Mail für die Rechnung</label>
+                    <input id="invoice_email" name="invoice_email" type="email" value="{{ v.invoice_email or '' }}" placeholder="Rechnung kommt nach der Fahrt">
+                </div>
+                <div class="field">
+                    <label for="billing_address">Rechnungsadresse</label>
+                    <input id="billing_address" name="billing_address" type="text" value="{{ v.billing_address or '' }}" placeholder="Straße, PLZ Ort">
+                </div>
+            </div>
+        </section>
+
+        <section class="section">
             <div class="chips" aria-label="Schnellauswahl Abholzeit">
                 <button type="button" data-in="0">Sofort</button>
                 <button type="button" data-in="60">In 1 Std.</button>
@@ -373,13 +398,13 @@
         <details class="more">
             <summary>Weitere Angaben <small>Versicherung, E-Mail, Notizen</small></summary>
             <div class="grid">
-                <div class="field"><label for="insurance_no">Versicherungs-Nr.</label><input id="insurance_no" name="insurance_no" type="text" value="{{ v.insurance_no or '' }}"></div>
+                <div class="field" data-pay="kasse"><label for="insurance_no">Versicherungs-Nr.</label><input id="insurance_no" name="insurance_no" type="text" value="{{ v.insurance_no or '' }}"></div>
                 <div class="field"><label for="patient_ref">Fallnummer / Referenz</label><input id="patient_ref" name="patient_ref" type="text" value="{{ v.patient_ref or '' }}"></div>
                 <div class="field"><label for="family_email">E-Mail Angehörige</label><input id="family_email" name="family_email" type="email" value="{{ v.family_email or '' }}" placeholder="Bekommt Status und Link"></div>
                 <div class="field"><label for="direction">Fahrtrichtung</label><select id="direction" name="direction"><option value="hinfahrt">Hinfahrt</option><option value="rueckfahrt" {{ 'selected' if v.direction=='rueckfahrt' }}>Rückfahrt</option></select></div>
                 <div class="field"><label for="treatment_facility">Behandlungseinrichtung</label><input id="treatment_facility" name="treatment_facility" type="text" list="places" value="{{ v.treatment_facility or '' }}"></div>
                 <div class="field"><label for="distance_km">Entfernung (km)</label><input id="distance_km" name="distance_km" type="number" min="0" step="0.1" value="{{ v.distance_km }}"></div>
-                <div class="field"><label for="approval">Genehmigung</label><input id="approval" name="approval" type="text"></div>
+                <div class="field" data-pay="kasse"><label for="approval">Genehmigung</label><input id="approval" name="approval" type="text"></div>
                 <div class="field"><label for="reason">Grund</label><input id="reason" name="reason" type="text"></div>
                 <div class="field full"><label for="notes">Notizen</label><textarea id="notes" name="notes" placeholder="Zum Beispiel: 2. Stock, kein Aufzug"></textarea></div>
             </div>

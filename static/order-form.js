@@ -8,11 +8,24 @@
   var form = document.querySelector('main.quick form');
   var name = $('patient_name'), list = $('patient_list'), hint = $('patient_hint');
 
-  // ---- help question only for seated patients
+  // Places a health insurer does not pay for. Only a tip: the ward decides.
+  var PRIVATE_PLACES = /flughafen|airport|bahnhof|einkauf|supermarkt|shopping|\brewe\b|\bedeka\b|\baldi\b|\blidl\b|\bdm\b|rossmann|friseur|restaurant|caf[eé]|kino|theater|hotel|friedhof|kirche|moschee/i;
+
+  // ---- what to show: help question, insurer or invoice details
   function sync(){
     $('help_field').hidden = form.elements.transport_type.value !== 'sitzend';
+    var pay = form.elements.pay_type.value;
+    document.querySelectorAll('[data-pay]').forEach(function(x){ x.hidden = x.dataset.pay !== pay; });
+    $('private_tip').hidden = pay === 'privat' ||
+      !PRIVATE_PLACES.test($('pickup').value + ' ' + $('destination').value);
   }
   form.addEventListener('change', sync);
+  $('destination').addEventListener('input', sync);
+  $('pickup').addEventListener('input', sync);
+  $('private_tip').querySelector('button').addEventListener('click', function(){
+    form.elements.pay_type.value = 'privat';
+    sync();
+  });
   sync();
 
   // ---- dispatcher picks a facility: its address becomes the pickup
@@ -30,6 +43,7 @@
     var p = $('pickup').value;
     $('pickup').value = $('destination').value;
     $('destination').value = p;
+    sync();
   });
 
   // ---- time shortcuts
@@ -55,7 +69,7 @@
 
   function use(p){
     name.value = p.patient_name;
-    ['patient_ref', 'insurance_no', 'payer', 'treatment_facility', 'family_email'].forEach(function(k){
+    ['patient_ref', 'insurance_no', 'payer', 'treatment_facility', 'family_email', 'invoice_email', 'billing_address'].forEach(function(k){
       $(k).value = p[k] || '';
     });
     form.elements.transport_type.value = p.transport_type;

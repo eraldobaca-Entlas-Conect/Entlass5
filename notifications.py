@@ -4,6 +4,7 @@ The email contains only order number, status, driver and tracking link.
 It never contains patient name, diagnosis, insurance number or reason.
 """
 
+import base64
 import json
 import logging
 import os
@@ -73,7 +74,7 @@ def _html(headline, sentence, order_no, driver_name, url):
 </div></body></html>"""
 
 
-def _send(recipient, subject, html):
+def _send(recipient, subject, html, attachments=None):
     """Returns (ok, error). Never raises."""
     api_key = os.getenv("RESEND_API_KEY", "").strip()
     from_email = os.getenv("RESEND_FROM_EMAIL", "").strip()
@@ -87,11 +88,13 @@ def _send(recipient, subject, html):
     # RESEND_FROM_EMAIL may already be "Name <address>".
     sender = from_email if "<" in from_email else f"{from_name} <{from_email}>"
 
+    mail = {"from": sender, "to": [recipient], "subject": subject, "html": html}
+    if attachments:
+        mail["attachments"] = attachments
+
     req = urllib.request.Request(
         os.getenv("RESEND_API_URL", "https://api.resend.com/emails"),
-        data=json.dumps(
-            {"from": sender, "to": [recipient], "subject": subject, "html": html}
-        ).encode("utf-8"),
+        data=json.dumps(mail).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -229,7 +232,7 @@ def send_taxi_request(order, recipient, url, minutes, on_error):
 <h2 style="margin:0 0 12px">Neue Fahrt: {escape(str(day))}, {escape(str(order["pickup_time"]))} Uhr</h2>
 <p>Können Sie diese Fahrt übernehmen? Der Fahrgast sitzt und steigt ohne Hilfe ein und aus.</p>
 <div style="background:#eef7f4;border-radius:8px;padding:16px;margin:20px 0">
-{row("Auftrag", order["order_no"])}{row("Abholung", order["pickup"])}{row("Ziel", order["destination"])}
+{row("Auftrag", order["order_no"])}{row("Abholung", order["pickup"])}{row("Ziel", order["destination"])}{row("Bezahlung", "Fahrgast zahlt selbst" if order["pay_type"] == "privat" else "Krankenkasse")}
 </div>
 <p style="margin:25px 0"><a href="{escape(url, quote=True)}" style="display:inline-block;padding:15px 24px;background:#1f7f72;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold">Fahrt ansehen und annehmen</a></p>
 <p style="font-size:13px;color:#4c6070">Bitte antworten Sie innerhalb von {minutes} Minuten. Danach fragen wir gegebenenfalls ein anderes Unternehmen.</p>
@@ -249,5 +252,63 @@ def send_taxi_request(order, recipient, url, minutes, on_error):
             on_error(error)
         except Exception:
             log.exception("TAXI EMAIL failure not stored: %s", order["order_no"])
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+def send_invoice(order, inv, recipient, company):
+    """Send a private invoice as PDF to the person who pays."""
+    with open(inv["pdf_path"], "rb") as f:
+        content = base64.b64encode(f.read()).decode("ascii")
+
+    amount = f"{inv['amount_cents'] / 100:.2f}".replace(".", ",") + " €"
+    number = inv["invoice_no"]
+    paid = (
+        "Sie haben bereits im Fahrzeug bezahlt. Es ist nichts mehr zu tun."
+        if order["pay_method"] == "vor_ort" else
+        "Wie Sie bezahlen können, steht in der Rechnung."
+    )
+    html = f"""<!doctype html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f4f7f8;font-family:Arial,sans-serif;color:#17324d">
+<div style="max-width:620px;margin:30px auto;background:#fff;border-radius:12px;padding:30px;box-sizing:border-box">
+<p style="margin:0 0 6px;font-size:13px;font-weight:bold;color:#2e9a8b">MobiVita</p>
+<h2 style="margin:0 0 12px">Ihre Rechnung über {amount}</h2>
+<p>Im Anhang finden Sie die Rechnung {escape(number)} für Ihre Fahrt mit {escape(company)}.</p>
+<p>{paid}</p>
+</div></body></html>"""
+
+    order_id, order_no = order["id"], order["order_no"]
+    files = [{"filename": f"{number}.pdf", "content": content}]
+    subject = f"Ihre Rechnung {number}"
+
+    def work():
+        ok, error = _send(recipient, subject, html, files)
+        if ok:
+            log.info("INVOICE EMAIL sent: order %s", order_no)
+        else:
+            log.error("INVOICE EMAIL failed: order %s: %s", order_no, error)
+        try:
+            c = _db()
+            try:
+                c.execute(
+                    """
+                    INSERT INTO email_log(
+                        order_id,recipient,subject,body,created_at,sent,status,error
+                    )
+                    VALUES(?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        order_id, recipient, subject, "",
+                        datetime.utcnow().isoformat(), 1 if ok else 0,
+                        "INVOICE", error,
+                    ),
+                )
+                c.commit()
+            finally:
+                c.close()
+        except Exception:
+            log.exception("INVOICE EMAIL could not be logged: order %s", order_no)
 
     threading.Thread(target=work, daemon=True).start()

@@ -849,6 +849,11 @@ body{
       <b>{{ active.date|datum }} · {{ active.pickup_time }}</b>
     </div>
 
+    <div class="ec-route-box">
+      <small>{{ icon('wallet' if active.pay_type=='privat' else 'shield-plus') }} BEZAHLUNG</small>
+      <b>{{ 'Privat, Patient zahlt' if active.pay_type=='privat' else 'Krankenkasse' }}</b>
+    </div>
+
   </div>
 
   {% if active.status in ['ACCEPTED','TO_PICKUP'] %}
@@ -887,6 +892,8 @@ body{
       name="status"
       value="{{ next_status }}"
     >
+
+    {% if needs_fare %}{% set private = active.pay_type=='privat' %}{% include '_fare.html' %}{% endif %}
 
     <button
       class="ec-main-btn ec-next-btn"
@@ -975,6 +982,7 @@ body{
         <div>{{ icon('flag') }}<dt>Ziel</dt><dd>{{ o.destination }}</dd></div>
         <div>{{ icon('calendar-clock') }}<dt>Termin</dt><dd>{{ o.date|datum }} · {{ o.pickup_time }}</dd></div>
         <div>{{ transport_icon(o.transport_type) }}<dt>Transport</dt><dd>{{ o.transport_type|capitalize }}</dd></div>
+        <div>{{ icon('wallet' if o.pay_type=='privat' else 'shield-plus') }}<dt>Bezahlung</dt><dd>{{ 'Privat, Patient zahlt' if o.pay_type=='privat' else 'Krankenkasse' }}</dd></div>
       </dl>
 
       <div class="ec-decide">
@@ -1348,6 +1356,13 @@ async function updateNotificationStatus(){
 let refreshRunning=false;
 
 async function refreshOrders(){
+
+  // Never reload while the driver enters the fare.
+  const fare = document.getElementById('fare');
+  if(fare && (fare.value || document.activeElement === fare)){
+    return;
+  }
+
 
   if(refreshRunning){
     return;
