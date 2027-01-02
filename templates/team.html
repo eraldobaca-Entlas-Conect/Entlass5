@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block content %}
+<main class="page">
+<div class="titlebar"><div><span class="eyebrow">{{ company.name }}</span><h1>Team</h1><p>Ihre Fahrer anlegen und verwalten.</p></div></div>
+{% for m in get_flashed_messages() %}<section class="card" role="alert"><b>{{ m }}</b></section>{% endfor %}
+<section class="card"><div class="sectionhead"><h2>{{icon('users')}} Fahrer</h2><span class="tag">{{ drivers|length }}</span></div>
+{% for d in drivers %}<div class="offer"><div><b>{{d.name}}</b><p>{{transport_icon(d.capability)}} {{d.capability|capitalize}} · {{d.username}}{% if d.phone %} · {{d.phone}}{% endif %} · {{ 'Deaktiviert' if not d.active else ('Verfügbar' if d.available else ('Im Auftrag' if d.shift_active else 'Offline')) }}</p></div><form method="post" action="{{url_for('team_toggle',driver_id=d.id)}}"><button class="button secondary" type="submit">{{ icon('user-x' if d.active else 'user-check') }} {{ 'Deaktivieren' if d.active else 'Aktivieren' }}</button></form></div>{% else %}<p class="empty">Noch keine Fahrer.</p>{% endfor %}</section>
+<section class="card"><div class="sectionhead"><h2>{{icon('user-plus')}} Neuer Fahrer</h2></div>
+<form method="post"><div class="quickgrid">
+<label>Name<input name="name" required></label>
+<label>Benutzername<input name="username" autocapitalize="none" autocomplete="off" required></label>
+<label>Passwort (mind. 8 Zeichen)<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
+<label>Telefon<input name="phone" type="tel"></label>
+{% if company.kind!='taxi' %}<label>Transportart<select name="capability" required><option value="">—</option>{% for x in capabilities %}<option value="{{x}}">{{x|capitalize}}</option>{% endfor %}</select></label>{% endif %}
+</div><button class="button" type="submit">{{icon('user-plus')}} Fahrer anlegen</button></form></section>
+</main>{% endblock %}

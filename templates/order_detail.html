@@ -17,19 +17,27 @@
       <div><b>{{ icon('user') }} Name</b><p>{{ order.patient_name or '—' }}</p></div>
       <div><b>{{ icon('map-pin') }} Abholung</b><p>{{ order.pickup }}</p></div>
       <div><b>{{ icon('flag') }} Ziel</b><p>{{ order.destination }}</p></div>
-      <div><b>{{ transport_icon(order.transport_type) }} Transport</b><p>{{ order.transport_type|capitalize }}</p></div>
+      <div><b>{{ transport_icon(order.transport_type) }} Transport</b><p>{{ order.transport_type|capitalize }}{% if order.transport_type=='sitzend' %} · {{ 'ohne Hilfe' if order.needs_help==0 else 'braucht Hilfe' }}{% endif %}</p></div>
       <div><b>{{ icon('calendar-clock') }} Termin</b><p>{{ order.date|datum }} · {{ order.pickup_time }}</p></div>
       <div><b>{{ icon('receipt-text') }} Kostenträger</b><p>{{ order.payer or '—' }}</p></div>
       <div><b>{{ icon('building-2') }} Einrichtung</b><p>{{ order.org_name or '—' }}</p></div>
       <div><b>{{ icon('mail') }} Angehörige E-Mail</b><p>{{ order.family_email or '—' }}</p></div>
       <div><b>{{ icon('ambulance') }} Fahrer</b><p>{{ order.driver_name or 'Noch nicht zugewiesen' }}</p></div>
+      <div><b>{{ icon('building-2') }} Firma</b><p>{{ order.company_name or '—' }}</p></div>
       <div><b>{{ icon('navigation') }} Tracking</b><p>{% if order.tracking_token %}<a href="{{ url_for('track', token=order.tracking_token) }}" target="_blank">Tracking öffnen</a>{% else %}—{% endif %}</p></div>
     </div>
   </section>
 
+  {% if session_role in ['admin','dispatcher','hospital'] %}
+  <div style="display:flex;gap:10px;flex-wrap:wrap;margin:16px 0">
+    <a class="button secondary" href="{{ url_for('new_order', **{'from': order.id, 'return': 1}) }}">{{ icon('arrow-up-down') }} Rückfahrt bestellen</a>
+    <a class="button secondary" href="{{ url_for('new_order', **{'from': order.id}) }}">{{ icon('refresh-cw') }} Nochmal bestellen</a>
+  </div>
+  {% endif %}
+
   {% for m in get_flashed_messages() %}<section class="card" role="alert"><b>{{ m }}</b></section>{% endfor %}
 
-  {% if session_role in ['admin','dispatcher','hospital'] and order.status in ['NEW','OFFERED'] %}
+  {% if session_role in ['admin','dispatcher','hospital','company'] and order.status in ['NEW','OFFERED','PROBLEM'] %}
   <section class="card">
     <div class="sectionhead"><h2>{{ icon('user-check') }} Disposition</h2><span class="tag">Fahrer zuweisen</span></div>
     <div style="display:flex;gap:10px;flex-wrap:wrap">

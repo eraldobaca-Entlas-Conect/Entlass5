@@ -274,10 +274,12 @@
         Übersicht
       </a>
 
+      {% if session_role!='company' %}
       <a href="{{url_for('new_order')}}">
         <span class="ico">{{ icon('circle-plus') }}</span>
         Neuer Auftrag
       </a>
+      {% endif %}
 
       <a href="{{url_for('dashboard')}}#alarme">
         <span class="ico">{{ icon('siren') }}</span>
@@ -289,7 +291,7 @@
         Aufträge
       </a>
 
-      {% if session_role in ['admin','dispatcher'] %}
+      {% if session_role in ['admin','dispatcher','company'] %}
 
       <a href="{{url_for('dashboard')}}#fahrer">
         <span class="ico">{{ icon('ambulance') }}</span>
@@ -309,6 +311,13 @@
         <span class="ico">{{ icon('chart-column') }}</span>
         Berichte
       </a>
+
+      {% if session_role=='company' %}
+      <a class="{{ 'active' if ep=='team' }}" href="{{url_for('team')}}">
+        <span class="ico">{{ icon('users') }}</span>
+        Team
+      </a>
+      {% endif %}
 
       {% if session_role=='admin' %}
       <a class="{{ 'active' if ep=='users' }}" href="{{url_for('users')}}">
@@ -427,12 +436,16 @@
   {% else %}
 
   <a class="{{ 'active' if ep=='dashboard' }}" href="{{url_for('dashboard')}}">{{ icon('layout-dashboard') }}<span>Übersicht</span></a>
-  <a href="{{url_for('new_order')}}">{{ icon('circle-plus') }}<span>Neu</span></a>
+  {% if session_role!='company' %}<a href="{{url_for('new_order')}}">{{ icon('circle-plus') }}<span>Neu</span></a>{% endif %}
   <a class="{{ 'active' if ep in ['order_detail','dispatch'] }}" href="{{url_for('dashboard')}}#auftraege">{{ icon('clipboard-list') }}<span>Aufträge</span></a>
 
   {% endif %}
 
   <a class="{{ 'active' if ep=='reports' }}" href="{{url_for('reports')}}">{{ icon('chart-column') }}<span>Berichte</span></a>
+
+  {% if session_role=='company' %}
+  <a class="{{ 'active' if ep=='team' }}" href="{{url_for('team')}}">{{ icon('users') }}<span>Team</span></a>
+  {% endif %}
 
   {% if session_role=='admin' %}
   <a class="{{ 'active' if ep=='users' }}" href="{{url_for('users')}}">{{ icon('users') }}<span>Benutzer</span></a>

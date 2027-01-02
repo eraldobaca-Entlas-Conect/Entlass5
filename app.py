@@ -1,6 +1,8 @@
 import csv
 import io
+from html import escape
 import os
+import re
 import secrets
 import sqlite3
 
@@ -176,6 +178,86 @@ def _rejected_driver_ids(c, order_id):
     }
 
 
+# =========================================================
+# WHICH DRIVER GETS THE ORDER
+# =========================================================
+
+# A taxi is asked at the earliest this long before the pickup. Without this,
+# an order entered in the evening for the next day would go to a taxi only
+# because no driver is on duty at that moment.
+TAXI_WINDOW_HOURS = 2
+
+
+def taxi_suitable(order):
+    """Only for patients who sit and get in and out without any help."""
+    return (
+        order["transport_type"] == "sitzend"
+        and order["needs_help"] is not None
+        and int(order["needs_help"]) == 0
+    )
+
+
+def _pickup_is_near(order):
+    try:
+        pickup = datetime.strptime(
+            f"{order['date']} {order['pickup_time']}", "%Y-%m-%d %H:%M"
+        ).replace(tzinfo=ui.BERLIN)
+    except (TypeError, ValueError):
+        return False
+    return pickup - datetime.now(ui.BERLIN) <= timedelta(hours=TAXI_WINDOW_HOURS)
+
+
+def driver_pool(c, order, exclude=()):
+    """
+    Drivers who may get this order, best first, and a reason if there are none.
+
+    1. Free drivers of the patient transport companies.
+    2. Taxi drivers ONLY if none of those is free AND the patient is suitable
+       for a taxi AND the pickup is near.
+
+    Orders are spread evenly: whoever has waited longest for an offer is next.
+    """
+    rows = c.execute(
+        """
+        SELECT d.*, co.name company_name, co.kind company_kind,
+            (SELECT COUNT(*) FROM orders o
+             WHERE o.driver_id=d.id AND o.status='OFFERED' AND o.id<>?) pending
+        FROM drivers d
+        LEFT JOIN companies co ON co.id=d.company_id
+        WHERE d.available=1 AND (co.id IS NULL OR co.active=1)
+        """,
+        (order["id"],)
+    ).fetchall()
+
+    free = sorted(
+        (
+            d for d in rows
+            if d["id"] not in exclude
+            and capability_ok(d["capability"], order["transport_type"])
+        ),
+        key=lambda d: (d["pending"], d["last_offer_at"] or "", d["name"])
+    )
+
+    transport = [d for d in free if d["company_kind"] != "taxi"]
+
+    if transport:
+        return transport, ""
+
+    taxis = [d for d in free if d["company_kind"] == "taxi"]
+
+    if not taxi_suitable(order):
+        return [], "Kein passender Fahrer verfügbar. Ein Taxi kommt für diesen Patienten nicht infrage."
+    if not _pickup_is_near(order):
+        return [], (
+            "Kein passender Fahrer verfügbar. Ein Taxi ist erst ab "
+            f"{TAXI_WINDOW_HOURS} Stunden vor der Abholung möglich."
+        )
+    if not taxis:
+        return [], "Kein passender Fahrer und kein Taxi verfügbar."
+
+    return taxis, ""
+
+
 def _expire_stale_offers(c):
     """
     Expires driver offers after 3 minutes.
@@ -205,37 +287,14 @@ def _expire_stale_offers(c):
 
         previous_driver_id = order["driver_id"]
 
-        candidates = c.execute(
-            """
-            SELECT *
-            FROM drivers
-            WHERE available=1
-            ORDER BY name
-            """
-        ).fetchall()
-
-        rejected = _rejected_driver_ids(c, order["id"])
-
-        candidates = [
-            d for d in candidates
-            if d["id"] != previous_driver_id
-            and d["id"] not in rejected
-            and capability_ok(
-                d["capability"],
-                order["transport_type"]
-            )
-        ]
+        candidates, _ = driver_pool(
+            c,
+            order,
+            _rejected_driver_ids(c, order["id"]) | {previous_driver_id}
+        )
 
         if candidates:
-            d = min(
-                candidates,
-                key=lambda x: distance_km(
-                    x["lat"],
-                    x["lng"],
-                    50.1109,
-                    8.6821
-                )
-            )
+            d = candidates[0]
 
             round_no = int(order["offer_round"] or 0) + 1
             new_time = _utc_now_iso()
@@ -246,6 +305,7 @@ def _expire_stale_offers(c):
                 SET
                     status='OFFERED',
                     driver_id=?,
+                    company_id=?,
                     offer_started_at=?,
                     offer_round=?
                 WHERE id=?
@@ -253,6 +313,7 @@ def _expire_stale_offers(c):
                 """,
                 (
                     d["id"],
+                    d["company_id"],
                     new_time,
                     round_no,
                     order["id"]
@@ -299,6 +360,7 @@ def _expire_stale_offers(c):
                 SET
                     status='NEW',
                     driver_id=NULL,
+                    company_id=NULL,
                     offer_started_at=NULL
                 WHERE id=?
                 AND status='OFFERED'
@@ -672,6 +734,19 @@ def init_db():
       id INTEGER PRIMARY KEY,
       name TEXT UNIQUE NOT NULL,
       kind TEXT NOT NULL,
+      address TEXT,
+      created_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS companies(
+      id INTEGER PRIMARY KEY,
+      name TEXT UNIQUE NOT NULL,
+      kind TEXT NOT NULL,
+      ik TEXT,
+      address TEXT,
+      phone TEXT,
+      email TEXT,
+      active INTEGER DEFAULT 1,
       created_at TEXT
     );
 
@@ -823,12 +898,32 @@ def init_db():
     ]
 
 
-    for table in ("users", "orders"):
+    for table, col in (
+        ("users", "org_id"),
+        ("orders", "org_id"),
+        ("users", "company_id"),
+        ("drivers", "company_id"),
+        ("orders", "company_id"),
+        # NULL (orders from before) counts as "needs help": no taxi
+        ("orders", "needs_help"),
+    ):
 
         try:
-            c.execute(f"ALTER TABLE {table} ADD COLUMN org_id INTEGER")
+            c.execute(f"ALTER TABLE {table} ADD COLUMN {col} INTEGER")
         except Exception:
             pass
+
+
+    try:
+        c.execute("ALTER TABLE organizations ADD COLUMN address TEXT")
+    except Exception:
+        pass
+
+    try:
+        # Ward of a facility account, part of the suggested pickup place
+        c.execute("ALTER TABLE users ADD COLUMN ward TEXT")
+    except Exception:
+        pass
 
 
     for col in ("status", "error"):
@@ -1175,6 +1270,88 @@ def init_db():
             )
 
 
+    # =====================================================
+    # FIRST START WITH COMPANIES: three demo transport companies
+    # and one demo taxi company
+    # =====================================================
+
+    if not c.execute("SELECT id FROM companies LIMIT 1").fetchone():
+
+        def demo_user(username, password, role, name, company_id):
+            c.execute(
+                """
+                INSERT OR IGNORE INTO users(
+                    username, password_hash, role, name, company_id
+                )
+                VALUES(?,?,?,?,?)
+                """,
+                (username, generate_password_hash(password), role, name, company_id)
+            )
+            return c.execute(
+                "SELECT id FROM users WHERE username=?", (username,)
+            ).fetchone()["id"]
+
+        ids = []
+
+        for name, kind, username in (
+            ("Demo-Fahrdienst A", "transport", "firma1"),
+            ("Demo-Fahrdienst B", "transport", "firma2"),
+            ("Demo-Fahrdienst C", "transport", "firma3"),
+            ("Demo-Taxi", "taxi", "taxi"),
+        ):
+            c.execute(
+                "INSERT INTO companies(name,kind,ik,created_at) VALUES(?,?,?,?)",
+                (name, kind, "DEMO", datetime.utcnow().isoformat())
+            )
+            ids.append(
+                c.execute(
+                    "SELECT id FROM companies WHERE name=?", (name,)
+                ).fetchone()["id"]
+            )
+            demo_user(
+                username,
+                "taxi123" if kind == "taxi" else "firma123",
+                "company",
+                name,
+                ids[-1]
+            )
+
+        for n, row in enumerate(
+            c.execute(
+                "SELECT id FROM drivers WHERE company_id IS NULL ORDER BY id"
+            ).fetchall()
+        ):
+            c.execute(
+                "UPDATE drivers SET company_id=? WHERE id=?",
+                (ids[n % 3], row["id"])
+            )
+
+        for n in (1, 2):
+            uid = demo_user(f"taxi{n}", "taxi123", "driver", f"Taxi {n}", None)
+            if not c.execute(
+                "SELECT id FROM drivers WHERE user_id=?", (uid,)
+            ).fetchone():
+                c.execute(
+                    """
+                    INSERT INTO drivers(
+                        user_id,name,capability,available,lat,lng,company_id
+                    )
+                    VALUES(?,?,'sitzend',0,50.2268,8.6182,?)
+                    """,
+                    (uid, f"Taxi {n}", ids[3])
+                )
+
+        c.execute(
+            """
+            UPDATE orders
+            SET company_id=(
+                SELECT d.company_id FROM drivers d WHERE d.id=orders.driver_id
+            )
+            WHERE company_id IS NULL AND driver_id IS NOT NULL
+            """
+        )
+
+
     c.commit()
     c.close()
 
@@ -1196,9 +1373,11 @@ def current_user():
             c = db()
             g.user = c.execute(
                 """
-                SELECT u.id, u.role, u.name, u.org_id, o.name org_name
+                SELECT u.id, u.role, u.name, u.org_id, u.ward, o.name org_name, o.address org_address,
+                    u.company_id, co.name company_name, co.kind company_kind
                 FROM users u
                 LEFT JOIN organizations o ON o.id=u.org_id
+                LEFT JOIN companies co ON co.id=u.company_id
                 WHERE u.id=? AND u.active=1
                 """,
                 (session["user_id"],)
@@ -1215,6 +1394,7 @@ def order_scope(alias="orders"):
     admin, dispatcher  all orders
     hospital           orders of the own facility; a user without a
                        facility sees only orders they created
+    company            orders offered to or driven by the own drivers
     driver             orders assigned to this driver
     anyone else        nothing
     """
@@ -1227,6 +1407,9 @@ def order_scope(alias="orders"):
         if u["org_id"]:
             return f"{alias}.org_id=?", [u["org_id"]]
         return f"({alias}.org_id IS NULL AND {alias}.created_by=?)", [u["id"]]
+
+    if u and u["role"] == "company" and u["company_id"]:
+        return f"{alias}.company_id=?", [u["company_id"]]
 
     if u and u["role"] == "driver":
         return (
@@ -1464,6 +1647,29 @@ def tariff_for(order):
 # MAKE INVOICE
 # =========================================================
 
+def _invoice_provider(order):
+    """The company that drove issues the invoice, with its own IK."""
+    co = None
+
+    if order["company_id"]:
+        c = db()
+        co = c.execute(
+            "SELECT * FROM companies WHERE id=?",
+            (order["company_id"],)
+        ).fetchone()
+        c.close()
+
+    if not co:
+        return "Fahrdienst nicht zugeordnet<br/>IK: fehlt"
+
+    lines = [co["name"]]
+    if co["address"]:
+        lines.append(co["address"])
+    lines.append("IK: " + (co["ik"] or "fehlt"))
+
+    return "<br/>".join(escape(x) for x in lines)
+
+
 def make_invoice(order):
 
     os.makedirs(
@@ -1699,10 +1905,7 @@ def make_invoice(order):
 
             [
                 Paragraph(
-                    "MobiVita "
-                    "Patiententransport<br/>"
-                    "Demo-Fahrdienst<br/>"
-                    "IK: DEMO-IK-123456789",
+                    _invoice_provider(order),
                     styles["Normal"]
                 ),
 
@@ -2616,18 +2819,25 @@ def logout():
 @app.route(
     "/dashboard"
 )
-@login_required([
-    "admin",
-    "dispatcher",
-    "hospital"
-])
+@login_required(["admin", "dispatcher", "hospital", "company"])
 def dashboard():
 
     c = db()
 
+    # Nobody else may be looking: pass on offers nobody answered.
+    _expire_stale_offers(c)
+    c.commit()
+
     stats = {}
 
     scope, scope_params = order_scope("o")
+
+    u = current_user()
+    mine, mine_params = (
+        ("d.company_id=?", [u["company_id"]])
+        if u["role"] == "company"
+        else ("1=1", [])
+    )
     for status in STATUS:
         row = c.execute(
             f"SELECT COUNT(*) AS n FROM orders o WHERE o.status=? AND {scope}",
@@ -2646,24 +2856,29 @@ def dashboard():
         )
     )
     stats["available"] = c.execute(
-        """SELECT COUNT(*) AS n FROM drivers WHERE available=1"""
+        f"SELECT COUNT(*) AS n FROM drivers d WHERE d.available=1 AND {mine}",
+        mine_params
     ).fetchone()["n"]
     stats["completed"] = stats.get("COMPLETED", 0)
 
     recent = c.execute(
-        f"""SELECT o.*, d.name driver_name, org.name org_name
+        f"""SELECT o.*, d.name driver_name, org.name org_name, co.name company_name
            FROM orders o LEFT JOIN drivers d ON d.id=o.driver_id
            LEFT JOIN organizations org ON org.id=o.org_id
+           LEFT JOIN companies co ON co.id=o.company_id
            WHERE {scope}
            ORDER BY o.id DESC LIMIT 100""",
         scope_params
     ).fetchall()
 
-    # Driver list and invoices are for the transport service only.
-    staff = current_user()["role"] in ("admin", "dispatcher")
+    # Driver list and invoices: transport side only, a company sees its own.
+    staff = u["role"] in ("admin", "dispatcher", "company")
 
     drivers = c.execute(
-        "SELECT * FROM drivers ORDER BY name"
+        f"""SELECT d.*, co.name company_name FROM drivers d
+            LEFT JOIN companies co ON co.id=d.company_id
+            WHERE {mine} ORDER BY co.name, d.name""",
+        mine_params
     ).fetchall() if staff else []
 
     alerts = c.execute(
@@ -2675,7 +2890,9 @@ def dashboard():
     ).fetchall()
 
     invoices = c.execute(
-        "SELECT * FROM invoices ORDER BY id DESC LIMIT 50"
+        f"""SELECT i.* FROM invoices i JOIN orders o ON o.id=i.order_id
+            WHERE {scope} ORDER BY i.id DESC LIMIT 50""",
+        scope_params
     ).fetchall() if staff else []
 
     c.close()
@@ -2684,7 +2901,7 @@ def dashboard():
         "dashboard.html",
         stats=stats,
         staff=staff,
-        org_name=current_user()["org_name"],
+        org_name=u["org_name"] or u["company_name"],
         orders=recent,
         drivers=drivers,
         alerts=alerts,
@@ -2734,6 +2951,131 @@ def next_order_no(c, transport_type, date):
     return f"{ORDER_PREFIX.get(transport_type, 'T')}-{key}-{last + 1:02d}"
 
 
+# =========================================================
+# ORDER FORM: FILL IN AS MUCH AS POSSIBLE
+# =========================================================
+
+# Suggestions only, every other name can be typed as well.
+PAYERS = (
+    "AOK Hessen", "Techniker Krankenkasse", "BARMER", "DAK-Gesundheit",
+    "IKK classic", "KKH", "hkk", "Knappschaft", "SVLFG", "Selbstzahler",
+)
+
+PATIENT_FIELDS = (
+    "patient_name", "patient_ref", "insurance_no", "payer",
+    "transport_type", "needs_help", "pickup", "destination",
+    "treatment_facility", "distance_km", "family_email",
+)
+
+
+def order_form_defaults(user):
+    """Start values: own address, next sensible time, or an earlier order."""
+    now = datetime.now(ui.BERLIN)
+    start = now + timedelta(minutes=60)
+    start += timedelta(minutes=-start.minute % 15)
+
+    values = {
+        "transport_type": "sitzend",
+        "needs_help": 1,
+        "direction": "hinfahrt",
+        "date": f"{start:%Y-%m-%d}",
+        "pickup_time": f"{start:%H:%M}",
+        "distance_km": 12.4,
+        "pickup": ", ".join(
+            x for x in (user["org_name"], user["ward"], user["org_address"]) if x
+        ),
+    }
+
+    c = db()
+    scope, params = order_scope()
+
+    # "Order again" and "return trip" start from an existing order.
+    source = c.execute(
+        f"SELECT * FROM orders WHERE id=? AND {scope}",
+        [request.args.get("from", type=int) or 0] + params
+    ).fetchone()
+
+    if source:
+        for k in PATIENT_FIELDS:
+            values[k] = source[k]
+        values["org_id"] = source["org_id"]
+        if request.args.get("return"):
+            values["pickup"] = source["destination"]
+            values["destination"] = source["pickup"]
+            values["direction"] = "rueckfahrt"
+
+    # Most used places first.
+    places = [
+        x["place"] for x in c.execute(
+            f"""
+            SELECT place, COUNT(*) n FROM (
+                SELECT destination place FROM orders WHERE {scope}
+                UNION ALL
+                SELECT pickup place FROM orders WHERE {scope}
+            ) p
+            WHERE place IS NOT NULL AND place<>''
+            GROUP BY place
+            ORDER BY n DESC, place
+            LIMIT 40
+            """,
+            params + params
+        ).fetchall()
+    ]
+
+    c.close()
+
+    return {
+        "v": values,
+        "places": places,
+        "payers": PAYERS,
+        "today": f"{now:%Y-%m-%d}",
+        "tomorrow": f"{now + timedelta(days=1):%Y-%m-%d}",
+    }
+
+
+@app.get("/api/patients")
+@login_required(["admin", "dispatcher", "hospital"])
+def api_patients():
+    """Known patients of the own facility, newest data first."""
+    text = request.args.get("q", "").strip().lower()
+
+    if len(text) < 2:
+        return jsonify([])
+
+    scope, params = order_scope()
+
+    # % and _ typed by the user are ordinary characters.
+    pattern = re.sub(r"([\\\\%_])", r"\\\1", text) + "%"
+
+    c = db()
+    rows = c.execute(
+        f"""
+        SELECT {", ".join(PATIENT_FIELDS)}
+        FROM orders
+        WHERE {scope}
+        AND (
+            LOWER(patient_name) LIKE ? ESCAPE '\\'
+            OR LOWER(patient_name) LIKE ? ESCAPE '\\'
+        )
+        ORDER BY id DESC
+        LIMIT 60
+        """,
+        params + [pattern, "% " + pattern]
+    ).fetchall()
+    c.close()
+
+    seen, found = set(), []
+    for x in rows:
+        key = (x["patient_name"].strip().lower(), x["insurance_no"] or "")
+        if key not in seen:
+            seen.add(key)
+            found.append({k: x[k] for k in PATIENT_FIELDS})
+
+    response = jsonify(found[:6])
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.route(
     "/orders/new",
     methods=[
@@ -2761,7 +3103,7 @@ def new_order():
 
         return render_template(
             "new_order.html",
-            today=datetime.now().strftime("%Y-%m-%d"),
+            **order_form_defaults(user),
             orgs=orgs,
             own_org=user["org_name"]
         )
@@ -2832,12 +3174,13 @@ def new_order():
             distance_km,
             copay_cents,
             family_email,
-            org_id
+            org_id,
+            needs_help
         )
         VALUES(
             ?,?,?,?,?,?,?,?,?,?,
             ?,?,?,?,?,?,?,?,?,?,
-            ?,?,?,?
+            ?,?,?,?,?
         )
         """,
         (
@@ -2940,7 +3283,13 @@ def new_order():
                 ""
             ).strip(),
 
-            org_id
+            org_id,
+
+            # Only an explicit "no help" makes a taxi possible.
+            0 if (
+                data.get("transport_type") == "sitzend"
+                and data.get("needs_help") == "0"
+            ) else 1
         )
     )
 
@@ -3024,12 +3373,7 @@ def new_order():
 @app.route(
     "/orders/<int:order_id>"
 )
-@login_required([
-    "admin",
-    "dispatcher",
-    "hospital",
-    "driver"
-])
+@login_required(["admin", "dispatcher", "hospital", "company", "driver"])
 def order_detail(
     order_id
 ):
@@ -3038,6 +3382,10 @@ def order_detail(
 
     c = db()
 
+    # Nobody else may be looking: pass on offers nobody answered.
+    _expire_stale_offers(c)
+    c.commit()
+
 
     order = c.execute(
         """
@@ -3045,12 +3393,16 @@ def order_detail(
             o.*,
             d.name driver_name,
             d.phone driver_phone,
-            org.name org_name
+            org.name org_name,
+            co.name company_name,
+            co.kind company_kind
         FROM orders o
         LEFT JOIN drivers d
             ON d.id=o.driver_id
         LEFT JOIN organizations org
             ON org.id=o.org_id
+        LEFT JOIN companies co
+            ON co.id=o.company_id
         WHERE o.id=?
         """,
         (
@@ -3174,7 +3526,7 @@ def offer_order(
 # =========================================================
 
 @app.get("/orders/<int:order_id>/dispatch")
-@login_required(["admin", "dispatcher", "hospital"])
+@login_required(["admin", "dispatcher", "hospital", "company"])
 def dispatch(order_id):
 
     require_order_access(order_id)
@@ -3186,28 +3538,31 @@ def dispatch(order_id):
         c.close()
         abort(404)
 
-    drivers = c.execute(
-        """SELECT * FROM drivers WHERE available=1 ORDER BY name"""
-    ).fetchall()
-    ranked = []
-    for d in drivers:
-        if not capability_ok(d["capability"], order["transport_type"]):
-            continue
-        dist = distance_km(
-            d["lat"], d["lng"], 50.1109, 8.6821
-        )
-        score = max(0, min(100, round(65 + (35 * max(0, 1 - min(dist, 20) / 20)))))
-        ranked.append((score, round(dist, 1), d))
-    ranked.sort(key=lambda x: (-x[0], x[1], x[2]["name"]))
+    pool, reason = driver_pool(c, order, _rejected_driver_ids(c, order_id))
     c.close()
-    return render_template("dispatch.html", order=order, ranked=ranked)
+
+    u = current_user()
+    if u["role"] == "company":
+        pool = [d for d in pool if d["company_id"] == u["company_id"]]
+        reason = "Im Moment ist keiner Ihrer Fahrer frei."
+
+    return render_template(
+        "dispatch.html",
+        order=order,
+        pool=pool,
+        reason=reason,
+        taxi_ok=taxi_suitable(order),
+        taxi_hours=TAXI_WINDOW_HOURS
+    )
 
 
-def _dispatch_order(order_id, requested_driver_id=None):
+
+def _dispatch_order(order_id, requested_driver_id=None, company_id=None):
     c = db()
 
     # First release offers that have already expired.
     _expire_stale_offers(c)
+    c.commit()
 
     order = c.execute(
         "SELECT * FROM orders WHERE id=?",
@@ -3225,60 +3580,36 @@ def _dispatch_order(order_id, requested_driver_id=None):
             "error": "Auftrag ist nicht mehr disponierbar."
         }, 409
 
+    # A driver who declined is skipped, unless the dispatcher picks him by hand.
+    # That does not make a taxi possible: a free transport driver comes first.
+    rejected = _rejected_driver_ids(c, order_id)
+    candidates, reason = driver_pool(c, order, rejected)
+
     if requested_driver_id:
-        drivers = c.execute(
-            """
-            SELECT *
-            FROM drivers
-            WHERE id=?
-            AND available=1
-            """,
-            (requested_driver_id,)
-        ).fetchall()
-    else:
-        drivers = c.execute(
-            """
-            SELECT *
-            FROM drivers
-            WHERE available=1
-            ORDER BY name
-            """
-        ).fetchall()
+        chosen = [d for d in candidates if d["id"] == requested_driver_id]
+        if not chosen and requested_driver_id in rejected:
+            again, _ = driver_pool(c, order, rejected - {requested_driver_id})
+            chosen = [
+                d for d in again
+                if d["id"] == requested_driver_id and d["company_kind"] != "taxi"
+            ]
+        if not chosen:
+            reason = (
+                "Dieser Fahrer ist gerade nicht verfügbar. Taxis sind erst "
+                "möglich, wenn kein Fahrdienst frei ist."
+            )
+        candidates = chosen
 
-    # A manual assignment may override an earlier rejection.
-    rejected = (
-        set()
-        if requested_driver_id
-        else _rejected_driver_ids(c, order_id)
-    )
-
-    candidates = [
-        d for d in drivers
-        if d["id"] not in rejected
-        and capability_ok(
-            d["capability"],
-            order["transport_type"]
-        )
-    ]
+    # A company may only pass orders on to its own drivers.
+    if company_id:
+        candidates = [d for d in candidates if d["company_id"] == company_id]
+        reason = "Im Moment ist keiner Ihrer Fahrer frei."
 
     if not candidates:
         c.close()
-        return {
-            "error": "Kein passender Fahrer verfügbar."
-        }, 409
+        return {"error": reason}, 409
 
-    if requested_driver_id:
-        d = candidates[0]
-    else:
-        d = min(
-            candidates,
-            key=lambda x: distance_km(
-                x["lat"],
-                x["lng"],
-                50.1109,
-                8.6821
-            )
-        )
+    d = candidates[0]
 
     now = _utc_now_iso()
     round_no = int(order["offer_round"] or 0) + 1
@@ -3289,12 +3620,14 @@ def _dispatch_order(order_id, requested_driver_id=None):
         SET
             status='OFFERED',
             driver_id=?,
+            company_id=?,
             offer_started_at=?,
             offer_round=?
         WHERE id=?
         """,
         (
             d["id"],
+            d["company_id"],
             now,
             round_no,
             order_id
@@ -3327,7 +3660,8 @@ def _dispatch_order(order_id, requested_driver_id=None):
             order_id,
             "OFFERED",
             (
-                f"3-Minuten-Angebot an {d['name']} "
+                f"3-Minuten-Angebot an {d['name']}"
+                f"{' (' + d['company_name'] + ')' if d['company_name'] else ''} "
                 f"(Runde {round_no})"
             ),
             now
@@ -3346,7 +3680,7 @@ def _dispatch_order(order_id, requested_driver_id=None):
 
 
 @app.post("/api/dispatch/<int:order_id>")
-@login_required(["admin", "dispatcher", "hospital"])
+@login_required(["admin", "dispatcher", "hospital", "company"])
 def api_dispatch(order_id):
     require_order_access(order_id)
 
@@ -3356,7 +3690,14 @@ def api_dispatch(order_id):
         driver_id = int(driver_id) if driver_id is not None else None
     except (TypeError, ValueError):
         return jsonify(error="Ungültige Fahrer-ID."), 400
-    result, code = _dispatch_order(order_id, driver_id)
+    u = current_user()
+    company_id = None
+
+    if u["role"] == "company":
+        # Once a driver is on his way, only the dispatcher changes the order.
+        company_id = u["company_id"]
+
+    result, code = _dispatch_order(order_id, driver_id, company_id)
     return jsonify(result), code
 
 
@@ -4214,12 +4555,7 @@ def gps():
 @app.get(
     "/reports"
 )
-@login_required([
-    "admin",
-    "dispatcher",
-    "hospital",
-    "driver"
-])
+@login_required(["admin", "dispatcher", "hospital", "company", "driver"])
 def reports():
 
     c = db()
@@ -4269,6 +4605,11 @@ def reports():
         driver_filter = None
         drivers = []
 
+    company_id = None
+    if role == "company":
+        company_id = current_user()["company_id"]
+        drivers = [d for d in drivers if d["company_id"] == company_id]
+
     logs_sql = (
         "SELECT "
         "sl.*, "
@@ -4282,6 +4623,11 @@ def reports():
 
 
     params = []
+
+
+    if company_id:
+        logs_sql += " AND d.company_id=?"
+        params.append(company_id)
 
 
     if driver_filter:
@@ -4506,10 +4852,7 @@ def track(token):
 @app.get(
     "/invoice/<int:order_id>"
 )
-@login_required([
-    "admin",
-    "dispatcher"
-])
+@login_required(["admin", "dispatcher", "company"])
 def invoice(order_id):
 
     require_order_access(order_id)
@@ -4727,7 +5070,7 @@ def driver_reject(order_id):
     )
 
     c.execute(
-        "UPDATE orders SET status='NEW', driver_id=NULL, offer_started_at=NULL WHERE id=?",
+        "UPDATE orders SET status='NEW', driver_id=NULL, company_id=NULL, offer_started_at=NULL WHERE id=?",
         (order_id,)
     )
 
@@ -4754,12 +5097,57 @@ USER_ROLES = {
     "hospital": "Krankenhaus / Pflegeheim",
     "dispatcher": "Dispatcher",
     "driver": "Fahrer",
+    "company": "Fahrdienst / Taxi (Büro)",
     "admin": "Admin",
 }
 
 CAPABILITIES = ("sitzend", "rollstuhl", "liege")
 
+COMPANY_KINDS = {
+    "transport": "Patiententransport",
+    "taxi": "Taxi",
+}
+
 ORG_KINDS = ("Krankenhaus", "Pflegeheim", "Praxis", "Sonstige")
+
+
+def account_error(c, name, username, password):
+    """Checks shared by the admin page and the company page."""
+    if not name or not username:
+        return "Name und Benutzername sind Pflichtfelder."
+    if len(password) < 8:
+        return "Das Passwort muss mindestens 8 Zeichen haben."
+    if c.execute(
+        "SELECT id FROM users WHERE LOWER(username)=?",
+        (username.lower(),)
+    ).fetchone():
+        return "Dieser Benutzername existiert bereits."
+    return None
+
+
+def add_driver(c, username, password, name, phone, capability, company):
+    c.execute(
+        "INSERT INTO users(username,password_hash,role,name,active) VALUES(?,?,'driver',?,1)",
+        (username, generate_password_hash(password), name)
+    )
+    uid = c.execute(
+        "SELECT id FROM users WHERE username=?",
+        (username,)
+    ).fetchone()["id"]
+    c.execute(
+        """
+        INSERT INTO drivers(
+            user_id,name,phone,capability,available,lat,lng,last_seen,company_id
+        )
+        VALUES(?,?,?,?,0,?,?,?,?)
+        """,
+        (
+            uid, name, phone,
+            # Taxis carry only seated patients.
+            "sitzend" if company["kind"] == "taxi" else capability,
+            50.1109, 8.6821, _utc_now_iso(), company["id"]
+        )
+    )
 
 
 @app.route("/users", methods=["GET", "POST"])
@@ -4781,49 +5169,44 @@ def users():
             (request.form.get("org_id", type=int),)
         ).fetchone()
 
-        error = None
+        company = c.execute(
+            "SELECT * FROM companies WHERE id=?",
+            (request.form.get("company_id", type=int),)
+        ).fetchone()
 
-        if not name or not username:
-            error = "Name und Benutzername sind Pflichtfelder."
-        elif role not in USER_ROLES:
+        error = account_error(c, name, username, password)
+
+        if not error and role not in USER_ROLES:
             error = "Ungültige Rolle."
-        elif len(password) < 8:
-            error = "Das Passwort muss mindestens 8 Zeichen haben."
-        elif role == "driver" and capability not in CAPABILITIES:
-            error = "Bitte die Transportart des Fahrers wählen."
-        elif role == "hospital" and not org:
+        elif not error and role == "hospital" and not org:
             error = "Bitte die Einrichtung wählen."
-        elif c.execute(
-            "SELECT id FROM users WHERE username=?",
-            (username,)
-        ).fetchone():
-            error = "Dieser Benutzername existiert bereits."
+        elif not error and role in ("driver", "company") and not company:
+            error = "Bitte die Firma wählen."
+        elif (
+            not error and role == "driver"
+            and company["kind"] != "taxi" and capability not in CAPABILITIES
+        ):
+            error = "Bitte die Transportart des Fahrers wählen."
 
         if error:
             flash(error)
         else:
-            c.execute(
-                "INSERT INTO users(username,password_hash,role,name,active,org_id) VALUES(?,?,?,?,1,?)",
-                (
-                    username, generate_password_hash(password), role, name,
-                    org["id"] if role == "hospital" else None
-                )
-            )
-
             if role == "driver":
-                uid = c.execute(
-                    "SELECT id FROM users WHERE username=?",
-                    (username,)
-                ).fetchone()["id"]
-
+                add_driver(c, username, password, name, phone, capability, company)
+            else:
                 c.execute(
                     """
-                    INSERT INTO drivers(
-                        user_id,name,phone,capability,available,lat,lng,last_seen
+                    INSERT INTO users(
+                        username,password_hash,role,name,active,org_id,company_id,ward
                     )
-                    VALUES(?,?,?,?,0,?,?,?)
+                    VALUES(?,?,?,?,1,?,?,?)
                     """,
-                    (uid, name, phone, capability, 50.1109, 8.6821, _utc_now_iso())
+                    (
+                        username, generate_password_hash(password), role, name,
+                        org["id"] if role == "hospital" else None,
+                        company["id"] if role == "company" else None,
+                        request.form.get("ward", "").strip() if role == "hospital" else None
+                    )
                 )
 
             c.commit()
@@ -4834,7 +5217,8 @@ def users():
 
     rows = c.execute(
         """
-        SELECT u.id, u.username, u.name, u.role, u.active, u.org_id, d.capability
+        SELECT u.id, u.username, u.name, u.role, u.active, u.org_id, u.ward, d.capability,
+            COALESCE(d.company_id, u.company_id) company_id
         FROM users u
         LEFT JOIN drivers d ON d.user_id=u.id
         ORDER BY u.role, u.name
@@ -4851,12 +5235,24 @@ def users():
         """
     ).fetchall()
 
+    companies = c.execute(
+        """
+        SELECT co.*,
+            (SELECT COUNT(*) FROM drivers d WHERE d.company_id=co.id) driver_count,
+            (SELECT COUNT(*) FROM orders x WHERE x.company_id=co.id) order_count
+        FROM companies co
+        ORDER BY co.kind DESC, co.name
+        """
+    ).fetchall()
+
     c.close()
 
     return render_template(
         "users.html",
         users=rows,
         orgs=orgs,
+        companies=companies,
+        company_kinds=COMPANY_KINDS,
         org_kinds=ORG_KINDS,
         roles=USER_ROLES,
         capabilities=CAPABILITIES
@@ -4869,6 +5265,7 @@ def organization_create():
 
     name = request.form.get("name", "").strip()
     kind = request.form.get("kind", "")
+    address = request.form.get("address", "").strip()
 
     c = db()
 
@@ -4881,13 +5278,27 @@ def organization_create():
         flash("Diese Einrichtung gibt es bereits.")
     else:
         c.execute(
-            "INSERT INTO organizations(name,kind,created_at) VALUES(?,?,?)",
-            (name, kind, _utc_now_iso())
+            "INSERT INTO organizations(name,kind,address,created_at) VALUES(?,?,?,?)",
+            (name, kind, address, _utc_now_iso())
         )
         c.commit()
         flash(f"Einrichtung {name} wurde angelegt.")
 
     c.close()
+    return redirect(url_for("users"))
+
+
+@app.post("/organizations/<int:org_id>/address")
+@login_required(["admin"])
+def organization_address(org_id):
+    c = db()
+    c.execute(
+        "UPDATE organizations SET address=? WHERE id=?",
+        (request.form.get("address", "").strip(), org_id)
+    )
+    c.commit()
+    c.close()
+    flash("Adresse gespeichert. Sie wird ab jetzt als Abholort vorgeschlagen.")
     return redirect(url_for("users"))
 
 
@@ -4911,7 +5322,10 @@ def user_organization(user_id):
         c.close()
         abort(404)
 
-    c.execute("UPDATE users SET org_id=? WHERE id=?", (org["id"], user_id))
+    c.execute(
+        "UPDATE users SET org_id=?, ward=? WHERE id=?",
+        (org["id"], request.form.get("ward", "").strip(), user_id)
+    )
 
     # Orders of a former facility stay there. Orders entered while the user
     # had no facility move along, otherwise nobody there could see them.
@@ -4923,8 +5337,197 @@ def user_organization(user_id):
     c.commit()
     c.close()
 
-    flash(f"{u['username']} gehört jetzt zu {org['name']}.")
+    flash(f"{u['username']} ({org['name']}) wurde gespeichert.")
     return redirect(url_for("users"))
+
+
+@app.post("/companies")
+@app.post("/companies/<int:company_id>")
+@login_required(["admin"])
+def company_save(company_id=None):
+
+    f = {
+        k: request.form.get(k, "").strip()
+        for k in ("name", "kind", "ik", "address", "phone", "email")
+    }
+    active = 1 if request.form.get("active", "1") == "1" else 0
+
+    c = db()
+
+    if not f["name"] or f["kind"] not in COMPANY_KINDS:
+        flash("Bitte Name und Art der Firma angeben.")
+    elif f["ik"] and f["ik"] != "DEMO" and not (f["ik"].isdigit() and len(f["ik"]) == 9):
+        flash("Das IK besteht aus genau 9 Ziffern.")
+    elif c.execute(
+        "SELECT id FROM companies WHERE LOWER(name)=? AND id<>?",
+        (f["name"].lower(), company_id or 0)
+    ).fetchone():
+        flash("Diese Firma gibt es bereits.")
+    elif company_id:
+        c.execute(
+            """
+            UPDATE companies
+            SET name=?, kind=?, ik=?, address=?, phone=?, email=?, active=?
+            WHERE id=?
+            """,
+            (*f.values(), active, company_id)
+        )
+        c.commit()
+        flash(f"{f['name']} wurde gespeichert.")
+    else:
+        c.execute(
+            """
+            INSERT INTO companies(name,kind,ik,address,phone,email,created_at)
+            VALUES(?,?,?,?,?,?,?)
+            """,
+            (*f.values(), _utc_now_iso())
+        )
+        c.commit()
+        flash(f"Firma {f['name']} wurde angelegt.")
+
+    c.close()
+    return redirect(url_for("users"))
+
+
+@app.post("/users/<int:user_id>/company")
+@login_required(["admin"])
+def user_company(user_id):
+
+    c = db()
+
+    u = c.execute(
+        "SELECT * FROM users WHERE id=? AND role IN ('driver','company')",
+        (user_id,)
+    ).fetchone()
+
+    company = c.execute(
+        "SELECT * FROM companies WHERE id=?",
+        (request.form.get("company_id", type=int),)
+    ).fetchone()
+
+    if not u or not company:
+        c.close()
+        abort(404)
+
+    if u["role"] == "driver":
+        # Orders already driven stay with the company that drove them.
+        c.execute(
+            "UPDATE drivers SET company_id=? WHERE user_id=?",
+            (company["id"], user_id)
+        )
+    else:
+        c.execute(
+            "UPDATE users SET company_id=? WHERE id=?",
+            (company["id"], user_id)
+        )
+
+    c.commit()
+    c.close()
+
+    flash(f"{u['username']} gehört jetzt zu {company['name']}.")
+    return redirect(url_for("users"))
+
+
+# =========================================================
+# TEAM: A COMPANY MANAGES ITS OWN DRIVERS
+# =========================================================
+
+@app.route("/team", methods=["GET", "POST"])
+@login_required(["company"])
+def team():
+
+    c = db()
+
+    company = c.execute(
+        "SELECT * FROM companies WHERE id=?",
+        (current_user()["company_id"],)
+    ).fetchone()
+
+    if not company:
+        c.close()
+        abort(403)
+
+    if request.method == "POST":
+
+        name = request.form.get("name", "").strip()
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        capability = request.form.get("capability", "")
+
+        error = account_error(c, name, username, password)
+
+        if not error and company["kind"] != "taxi" and capability not in CAPABILITIES:
+            error = "Bitte die Transportart wählen."
+
+        if error:
+            flash(error)
+        else:
+            add_driver(
+                c, username, password, name,
+                request.form.get("phone", "").strip(), capability, company
+            )
+            c.commit()
+            flash(f"Fahrer {name} wurde angelegt.")
+
+        c.close()
+        return redirect(url_for("team"))
+
+    drivers = c.execute(
+        """
+        SELECT d.*, u.username, u.active
+        FROM drivers d
+        JOIN users u ON u.id=d.user_id
+        WHERE d.company_id=?
+        ORDER BY d.name
+        """,
+        (company["id"],)
+    ).fetchall()
+
+    c.close()
+
+    return render_template(
+        "team.html",
+        company=company,
+        drivers=drivers,
+        capabilities=CAPABILITIES
+    )
+
+
+@app.post("/team/<int:driver_id>/toggle")
+@login_required(["company"])
+def team_toggle(driver_id):
+
+    c = db()
+
+    d = c.execute(
+        """
+        SELECT d.id, d.name, u.id user_id, u.active
+        FROM drivers d
+        JOIN users u ON u.id=d.user_id
+        WHERE d.id=? AND d.company_id=?
+        """,
+        (driver_id, current_user()["company_id"])
+    ).fetchone()
+
+    if not d:
+        c.close()
+        abort(404)
+
+    active = 0 if d["active"] else 1
+
+    c.execute("UPDATE users SET active=? WHERE id=?", (active, d["user_id"]))
+
+    if not active:
+        c.execute(
+            "UPDATE drivers SET available=0, shift_active=0 WHERE id=?",
+            (driver_id,)
+        )
+
+    c.commit()
+    c.close()
+
+    flash(f"{d['name']} ist jetzt {'aktiv' if active else 'deaktiviert'}.")
+    return redirect(url_for("team"))
 
 
 @app.post("/users/<int:user_id>/toggle")
@@ -4997,60 +5600,67 @@ def _euro(cents):
 
 
 @app.get("/reports/invoices.csv")
-@login_required(["admin", "dispatcher"])
+@login_required(["admin", "dispatcher", "company"])
 def invoices_csv():
+    scope, params = order_scope("o")
     c = db()
     rows = c.execute(
-        """
+        f"""
         SELECT i.invoice_no, i.created_at, i.payer, i.amount_cents,
                o.order_no, o.date, o.pickup, o.destination,
-               o.transport_type, o.distance_km
+               o.transport_type, o.distance_km, co.name company_name
         FROM invoices i
         JOIN orders o ON o.id=i.order_id
+        LEFT JOIN companies co ON co.id=o.company_id
+        WHERE {scope}
         ORDER BY i.id DESC
-        """
+        """,
+        params
     ).fetchall()
     c.close()
     return _csv_response(
         "MobiVita-Rechnungen.csv",
         ["Rechnung", "Erstellt", "Kostenträger", "Betrag EUR", "Auftrag",
-         "Datum", "Abholung", "Ziel", "Transportart", "Kilometer"],
+         "Datum", "Abholung", "Ziel", "Transportart", "Kilometer", "Firma"],
         [
             [r["invoice_no"], (r["created_at"] or "")[:10], r["payer"],
              _euro(r["amount_cents"]), r["order_no"], r["date"], r["pickup"],
              r["destination"], r["transport_type"],
-             str(r["distance_km"] or 0).replace(".", ",")]
+             str(r["distance_km"] or 0).replace(".", ","),
+             r["company_name"]]
             for r in rows
         ]
     )
 
 
 @app.get("/reports/trips.csv")
-@login_required(["admin", "dispatcher"])
+@login_required(["admin", "dispatcher", "company"])
 def trips_csv():
     driver_id = request.args.get("driver_id", type=int)
     c = db()
     sql = """
-        SELECT o.*, d.name driver_name, org.name org_name
+        SELECT o.*, d.name driver_name, org.name org_name, co.name company_name
         FROM orders o
         JOIN drivers d ON d.id=o.driver_id
         LEFT JOIN organizations org ON org.id=o.org_id
+        LEFT JOIN companies co ON co.id=o.company_id
     """
-    params = ()
+    scope, params = order_scope("o")
+    sql += f" WHERE {scope}"
     if driver_id:
-        sql += " WHERE o.driver_id=?"
-        params = (driver_id,)
+        sql += " AND o.driver_id=?"
+        params = params + [driver_id]
     rows = c.execute(sql + " ORDER BY o.id DESC", params).fetchall()
     c.close()
     return _csv_response(
         "MobiVita-Fahrten.csv",
         ["Fahrer", "Auftrag", "Datum", "Uhrzeit", "Abholung", "Ziel",
-         "Transportart", "Kilometer", "Status", "Einrichtung"],
+         "Transportart", "Kilometer", "Status", "Einrichtung", "Firma"],
         [
             [r["driver_name"], r["order_no"], r["date"], r["pickup_time"],
              r["pickup"], r["destination"], r["transport_type"],
              str(r["distance_km"] or 0).replace(".", ","), r["status"],
-             r["org_name"]]
+             r["org_name"], r["company_name"]]
             for r in rows
         ]
     )
