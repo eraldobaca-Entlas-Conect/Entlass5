@@ -2709,6 +2709,18 @@ def forbidden(error):
     )
 
 
+@app.errorhandler(405)
+def wrong_method(error):
+    """
+    The phone reopened the address of a button (for example
+    /driver/status/3) as a page. Nothing is changed by that; go to the start
+    page, which leads everyone to the right view.
+    """
+    if request.path.startswith("/api/"):
+        return jsonify(error="Diese Anfrage ist hier nicht möglich."), 405
+    return redirect("/", code=303)
+
+
 # =========================================================
 # OTHER ERRORS: a readable page with a way back
 # =========================================================
