@@ -2413,6 +2413,27 @@ def forbidden(error):
 
 
 # =========================================================
+# OTHER ERRORS: a readable page with a way back
+# =========================================================
+
+ERROR_TEXTS = {
+    400: "Die Eingabe konnte nicht verarbeitet werden.",
+    404: "Diese Seite oder dieser Auftrag wurde nicht gefunden.",
+    500: "Da ist etwas schiefgelaufen. Bitte noch einmal versuchen.",
+}
+
+
+@app.errorhandler(400)
+@app.errorhandler(404)
+@app.errorhandler(500)
+def error_page(error):
+    code = getattr(error, "code", None) or 500
+    if request.path.startswith("/api/"):
+        return jsonify(error=ERROR_TEXTS[code]), code
+    return render_template("error.html", text=ERROR_TEXTS[code]), code
+
+
+# =========================================================
 # MOBILE DETECTION
 # =========================================================
 
@@ -3669,7 +3690,9 @@ def driver_status(
         or new_status != expected_status
     ):
         c.close()
-        abort(400)
+        # Tapped twice, or the page was out of date: nothing to change,
+        # the driver view shows the current step.
+        return redirect(url_for("driver"))
 
 
     c.execute(

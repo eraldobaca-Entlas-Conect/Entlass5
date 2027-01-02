@@ -159,3 +159,6 @@ td .status{white-space:normal;display:inline-block}
 .grid1{margin-top:20px}
 .orgform{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 .orgform select{min-height:40px;font-size:15px;max-width:220px}
+
+/* form is being sent */
+.is-sending button[type=submit]{opacity:.6;pointer-events:none}
