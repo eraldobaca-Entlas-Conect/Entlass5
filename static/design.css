@@ -1,4 +1,4 @@
-/* ENTLASS-CONNECT — FROZEN VISUAL DESIGN LAYER
+/* MobiVita — FROZEN VISUAL DESIGN LAYER
    Do not modify this file when implementing backend/business logic. */
 :root{
  --ec-navy:#073a5a;--ec-deep:#052d46;--ec-blue:#0b74d1;--ec-cyan:#21a6c7;
@@ -22,7 +22,7 @@ body:has(.app-shell){overflow-x:hidden}.app-shell{display:grid;grid-template-col
 .card{padding:20px}.sectionhead{margin-bottom:10px}.sectionhead h2{font-size:20px}.tag{padding:6px 10px;background:#e7f4f1;color:#217568}.tablewrap{border:1px solid var(--ec-line);border-radius:13px}.tablewrap table{background:#fff}.tablewrap th{background:#f7faf9;padding:10px 9px}.tablewrap td{padding:11px 9px}
 
 /* =========================================================
-   ENTLASS-CONNECT — LOGIN VISUAL MASTER
+   MobiVita — LOGIN VISUAL MASTER
    STATIC ARTWORK + REAL FUNCTIONAL LOGIN OVERLAY
 
    IMPORTANT:
@@ -556,7 +556,7 @@ body:has(.ec-login-real) header{
 
 
 /* =========================================================
-   ENTLASS-CONNECT LOGIN — MOBILE MASTER
+   MobiVita LOGIN — MOBILE MASTER
    iOS / Android responsive layer
    The desktop artwork remains untouched above 900px.
    ========================================================= */

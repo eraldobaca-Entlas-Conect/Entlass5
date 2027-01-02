@@ -1,4 +1,4 @@
-# ENTLASS-CONNECT – Frozen Visual Design
+# MobiVita – Frozen Visual Design
 
 `static/design.css` is the visual master layer.
 
@@ -6,7 +6,7 @@
 Do not change `static/design.css` when adding or fixing business logic. Backend/API/database changes must be implemented without changing the visual layer.
 
 ## Visual reference
-The approved reference is the ENTLASS-CONNECT multi-screen design board: teal/green/blue gradient login, dark-blue sidebar, white rounded cards, compact KPI cards, live tracking, alarm center, order wizard, driver mobile UI, reports and invoices.
+The approved reference is the MobiVita multi-screen design board: teal/green/blue gradient login, dark-blue sidebar, white rounded cards, compact KPI cards, live tracking, alarm center, order wizard, driver mobile UI, reports and invoices.
 
 ## Integration
 `base.html` loads `style.css` first and `design.css` second. `design.css` is the frozen override layer.

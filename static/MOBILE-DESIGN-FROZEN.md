@@ -1,4 +1,4 @@
-# ENTLASS-CONNECT Login – Design Freeze
+# MobiVita Login – Design Freeze
 
 The login visual is split into:
 - Desktop master design: existing rules in `static/design.css`

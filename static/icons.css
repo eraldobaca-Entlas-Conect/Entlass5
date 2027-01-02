@@ -1,4 +1,4 @@
-/* ENTLASS-CONNECT — icons, mobile navigation and small usability fixes.
+/* MobiVita — icons, mobile navigation and small usability fixes.
    Loaded after design.css, which stays untouched. */
 
 .i{width:1.15em;height:1.15em;flex:none;display:inline-block;vertical-align:-.2em}
@@ -148,3 +148,9 @@ td .status{white-space:normal;display:inline-block}
   .driverpage{min-height:0 !important;padding-bottom:calc(76px + env(safe-area-inset-bottom)) !important}
   .role-driver:has(.driverpage) .app-content{padding-bottom:0 !important}
 }
+
+/* brand name: Mobi + Vita */
+.brand-name{display:block;font-size:20px;letter-spacing:-.3px;line-height:1.1;text-transform:none;white-space:nowrap}
+.brand-name span{color:#1c9e8c;font:inherit;display:inline}
+.brandcenter .brand-name{font-size:32px}
+.ec-brand-title{text-transform:none !important;font-size:19px !important;letter-spacing:-.2px}

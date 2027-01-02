@@ -1,8 +1,8 @@
 {
   "id": "/login",
-  "name": "ENTLASS-CONNECT",
-  "short_name": "ENTLASS",
-  "description": "Patiententransporte digital organisieren",
+  "name": "MobiVita",
+  "short_name": "MobiVita",
+  "description": "Patiententransporte für Kliniken, Pflegeheime, Patienten und Fahrer",
   "lang": "de",
   "start_url": "/",
   "scope": "/",

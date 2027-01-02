@@ -336,7 +336,7 @@ def _expire_stale_offers(c):
 class DBConn:
     """
     Small SQLite/PostgreSQL compatibility wrapper
-    used by ENTLASS-CONNECT.
+    used by MobiVita.
     """
 
     def __init__(
@@ -1351,8 +1351,9 @@ def make_invoice(order):
 
 
     inv = (
-        f"EC-{datetime.now():%Y%m%d}-"
-        f"{order['id']:05d}"
+        # Rebuilding a lost PDF must keep the number of the invoice.
+        order["invoice_no"]
+        or f"MV-{datetime.now():%Y%m%d}-{order['id']:05d}"
     )
 
 
@@ -1460,10 +1461,7 @@ def make_invoice(order):
                 logo,
 
                 Paragraph(
-                    "<b>ENTLASS</b><br/>"
-                    "<font color='#2e9a8b'>"
-                    "<b>CONNECT</b>"
-                    "</font><br/>"
+                    "<b>Mobi<font color='#2e9a8b'>Vita</font></b><br/>"
                     "<font size='8'>"
                     "DIGITAL. SICHER. GEMEINSAM."
                     "</font>",
@@ -1520,7 +1518,7 @@ def make_invoice(order):
 
         story.append(
             Paragraph(
-                "ENTLASS-CONNECT",
+                "MobiVita",
                 styles["Title"]
             )
         )
@@ -1579,7 +1577,7 @@ def make_invoice(order):
 
             [
                 Paragraph(
-                    "ENTLASS-CONNECT "
+                    "MobiVita "
                     "Patiententransport<br/>"
                     "Demo-Fahrdienst<br/>"
                     "IK: DEMO-IK-123456789",
@@ -2108,7 +2106,7 @@ def make_invoice(order):
         Paragraph(
             "<b>DEMO-DOKUMENT</b> – Diese Rechnung dient "
             "ausschließlich der Funktionsdemonstration "
-            "von ENTLASS-CONNECT und ist keine echte "
+            "von MobiVita und ist keine echte "
             "Abrechnung mit einer Krankenkasse.",
             styles["Normal"]
         )
@@ -4735,7 +4733,7 @@ def invoices_csv():
     ).fetchall()
     c.close()
     return _csv_response(
-        "ENTLASS-CONNECT-Rechnungen.csv",
+        "MobiVita-Rechnungen.csv",
         ["Rechnung", "Erstellt", "Kostenträger", "Betrag EUR", "Auftrag",
          "Datum", "Abholung", "Ziel", "Transportart", "Kilometer"],
         [
@@ -4765,7 +4763,7 @@ def trips_csv():
     rows = c.execute(sql + " ORDER BY o.id DESC", params).fetchall()
     c.close()
     return _csv_response(
-        "ENTLASS-CONNECT-Fahrten.csv",
+        "MobiVita-Fahrten.csv",
         ["Fahrer", "Auftrag", "Datum", "Uhrzeit", "Abholung", "Ziel",
          "Transportart", "Kilometer", "Status"],
         [
@@ -4830,7 +4828,7 @@ def health():
 
     return {
         "status": "ok",
-        "app": "ENTLASS-CONNECT"
+        "app": "MobiVita"
     }
 
 

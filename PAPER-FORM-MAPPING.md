@@ -6,7 +6,7 @@ The supplied paper form contains three main blocks:
 2. Bestätigung des Versicherten / Transporteurs
 3. Abrechnungsdaten des Transporteurs
 
-## ENTLASS-CONNECT mapping
+## MobiVita mapping
 
 ### Before the transport – Station / Arzt
 Instead of manually checking boxes:

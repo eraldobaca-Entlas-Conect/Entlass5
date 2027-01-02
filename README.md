@@ -1,4 +1,4 @@
-# ENTLASS-CONNECT – Fresh Demo MVP (from zero)
+# MobiVita – Fresh Demo MVP (from zero)
 
 Digital platform for patient transport: hospital / Pflegeheim → Patiententransportdienst → Krankenkasse.
 

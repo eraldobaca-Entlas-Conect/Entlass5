@@ -1,4 +1,4 @@
-"""ENTLASS-CONNECT status emails to the family via Resend.
+"""MobiVita status emails to the family via Resend.
 
 The email contains only order number, status, driver and tracking link.
 It never contains patient name, diagnosis, insurance number or reason.
@@ -61,7 +61,7 @@ def _html(headline, sentence, order_no, driver_name, url):
 <meta name="viewport" content="width=device-width, initial-scale=1"></head>
 <body style="margin:0;padding:0;background:#f4f7f8;font-family:Arial,sans-serif;color:#17324d">
 <div style="max-width:620px;margin:30px auto;background:#fff;border-radius:12px;padding:30px;box-sizing:border-box">
-<p style="margin:0 0 6px;font-size:13px;font-weight:bold;color:#2e9a8b">ENTLASS-CONNECT</p>
+<p style="margin:0 0 6px;font-size:13px;font-weight:bold;color:#2e9a8b">MobiVita</p>
 <h2 style="margin:0 0 12px">{escape(headline)}</h2>
 <p>{escape(sentence)}</p>
 <div style="background:#eef7f4;border-radius:8px;padding:16px;margin:20px 0">
@@ -77,7 +77,7 @@ def _send(recipient, subject, html):
     """Returns (ok, error). Never raises."""
     api_key = os.getenv("RESEND_API_KEY", "").strip()
     from_email = os.getenv("RESEND_FROM_EMAIL", "").strip()
-    from_name = os.getenv("RESEND_FROM_NAME", "ENTLASS-CONNECT").strip()
+    from_name = os.getenv("RESEND_FROM_NAME", "MobiVita").strip()
 
     if not api_key:
         return False, "RESEND_API_KEY fehlt in Render."
@@ -97,7 +97,7 @@ def _send(recipient, subject, html):
             "Content-Type": "application/json",
             "Accept": "application/json",
             # Resend rejects requests without their own User-Agent (403).
-            "User-Agent": "ENTLASS-CONNECT/1.0",
+            "User-Agent": "MobiVita/1.0",
         },
         method="POST",
     )
@@ -185,7 +185,7 @@ def notify_family(order, driver_name="", force=False):
             order["order_no"],
             status,
             recipient,
-            f"ENTLASS-CONNECT – {headline} ({order['order_no']})",
+            f"MobiVita – {headline} ({order['order_no']})",
             _html(
                 headline,
                 sentence,

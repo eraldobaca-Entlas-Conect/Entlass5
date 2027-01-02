@@ -1,4 +1,4 @@
-# ENTLASS-CONNECT – Zielarchitektur
+# MobiVita – Zielarchitektur
 
 ## Rollen
 1. Krankenhaus / Station

@@ -11,7 +11,7 @@
   >
 
   <title>
-    {{ title or "ENTLASS-CONNECT" }}
+    {{ title or "MobiVita" }}
   </title>
 
   <link
@@ -181,14 +181,12 @@
 
     <img
       src="{{ url_for('static',filename='img/logo.jpeg') }}"
-      alt="ENTLASS-CONNECT"
+      alt="MobiVita"
     >
 
     <span>
 
-      <b>ENTLASS</b>
-
-      <strong>CONNECT</strong>
+      <b class="brand-name">Mobi<span>Vita</span></b>
 
       <small>
         DIGITAL. SICHER. GEMEINSAM.
@@ -240,14 +238,12 @@
 
       <img
         src="{{ url_for('static',filename='img/logo.jpeg') }}"
-        alt="ENTLASS-CONNECT"
+        alt="MobiVita"
       >
 
       <span>
 
-        <b>ENTLASS</b>
-
-        <strong>CONNECT</strong>
+        <b class="brand-name">Mobi<span>Vita</span></b>
 
         <small>
           SICHER · PÜNKTLICH · MENSCHLICH
@@ -614,7 +610,7 @@ async function enableNotifications(){
       try{
 
         new Notification(
-          'ENTLASS-CONNECT',
+          'MobiVita',
           {
             body:
               'Benachrichtigungen sind aktiviert.'

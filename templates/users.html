@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block content %}
 <main class="page">
-<div class="titlebar"><div><span class="eyebrow">ENTLASS-CONNECT</span><h1>Benutzer</h1><p>Konten für Stationen, Dispatcher und Fahrer anlegen oder deaktivieren.</p></div></div>
+<div class="titlebar"><div><span class="eyebrow">MobiVita</span><h1>Benutzer</h1><p>Konten für Stationen, Dispatcher und Fahrer anlegen oder deaktivieren.</p></div></div>
 {% for m in get_flashed_messages() %}<section class="card" role="alert"><b>{{ m }}</b></section>{% endfor %}
 <section class="card"><div class="sectionhead"><h2>{{icon('user-plus')}} Neuer Benutzer</h2></div>
 <form method="post">
