@@ -244,9 +244,12 @@ body{
 </style>
 <link rel="stylesheet" href="{{ url_for('static', filename='icons.css') }}">
 {% include '_app_icons.html' %}
+<link rel="stylesheet" href="{{ url_for('static', filename='intro.css') }}">
 </head>
 
 <body>
+{% include '_intro.html' %}
+
 
 <div class="desktop-login">
 
@@ -345,5 +348,6 @@ function togglePassword(id, button){
 }
 </script>
 
+<button type="button" class="sound-toggle" aria-label="Ton beim Öffnen" aria-pressed="true"><span class="on">{{ icon('volume-2') }}</span><span class="off">{{ icon('volume-x') }}</span></button>
 </body>
 </html>

@@ -160,10 +160,12 @@
   >
 
 {% include '_app_icons.html' %}
+<link rel="stylesheet" href="{{ url_for('static', filename='intro.css') }}">
 </head>
 
 
 <body class="{% if session_user %}authenticated role-{{ session_role }}{% endif %}">
+{% if session_user and request.endpoint!='track' %}{% include '_intro.html' %}{% endif %}
 
 
 {% if session_user %}
